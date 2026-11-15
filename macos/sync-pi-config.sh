@@ -3,12 +3,8 @@
 set -euo pipefail
 umask 077
 
-[[ $# -le 1 ]] || { printf 'Usage: %s [lima-instance]\n' "$0" >&2; exit 1; }
-instance=${1:-linux-dev}
-[[ $instance =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || {
-	printf 'Invalid Lima instance name.\n' >&2
-	exit 1
-}
+# shellcheck source=sync-pi-vm.sh
+source "$(dirname "$0")/sync-pi-vm.sh" "$@"
 # shellcheck source=../ai-agents/tools/lib.sh
 source "$(dirname "$0")/../ai-agents/tools/lib.sh"
 snapshot=$(mktemp -d)
@@ -16,7 +12,7 @@ remote_tmp=
 cleanup() {
 	rm -rf -- "$snapshot"
 	if [[ -n $remote_tmp ]]; then
-		limactl shell --workdir=/ "$instance" -- rm -rf -- "$remote_tmp" ||
+		"${guest_command[@]}" rm -rf -- "$remote_tmp" ||
 			printf 'Warning: could not remove guest staging directory %s\n' "$remote_tmp" >&2
 	fi
 }
@@ -24,10 +20,10 @@ trap cleanup EXIT
 
 collect_source() {
 	local type=$1 path=$2 arg2=${3:-} source_file destination
-	case "$path" in .pi/agent/*|.agents/skills/*) ;; *) return ;; esac
+	case "$path" in .pi/agent/* | .agents/skills/*) ;; *) return ;; esac
 	# Credential stores must never enter this snapshot, even if misdeclared.
 	case "$path" in
-		.pi/agent/auth.json|.pi/agent/mcp-auth.json|.pi/agent/secrets|.pi/agent/secrets/*) return ;;
+		.pi/agent/auth.json | .pi/agent/mcp-auth.json | .pi/agent/secrets | .pi/agent/secrets/*) return ;;
 	esac
 	[[ $type != home ]] || return 0
 	source_file=$(resolve_target "$type" "$path" "$arg2")
@@ -53,7 +49,7 @@ collect_source() {
 mkdir -p "$snapshot/payload/configs/ai-agents/tools"
 : >"$snapshot/payload/configs/ai-agents/tools/manifest.txt"
 foreach_manifest collect_source
-for name in apply.sh lib.sh; do
+for name in apply.sh lib.sh package-patches.sh; do
 	cp "$TOOLS_DIR/$name" "$snapshot/payload/configs/ai-agents/tools/$name"
 done
 for name in settings.json models.json mcp.json; do
@@ -61,20 +57,22 @@ for name in settings.json models.json mcp.json; do
 		jq -e objects "$file" >/dev/null
 	done < <(find "$snapshot/payload" -type f -name "$name")
 done
-tar -czf "$snapshot/config.tar.gz" -C "$snapshot/payload" .
+# AppleDouble ._*.json sidecars would be parsed as config by the Linux receiver.
+COPYFILE_DISABLE=1 tar -czf "$snapshot/config.tar.gz" -C "$snapshot/payload" .
 # shellcheck disable=SC2016
-remote_tmp=$(limactl shell --workdir=/ "$instance" -- bash -c '
+remote_tmp=$("${guest_command[@]}" bash -c '
 	set -euo pipefail
 	umask 077
 	install -d -m 700 "$HOME/.local/state/pi-config-sync"
 	mktemp -d "$HOME/.local/state/pi-config-sync/.incoming.XXXXXXXX"
 ')
-limactl copy --backend=scp "$snapshot/config.tar.gz" "$instance:$remote_tmp/config.tar.gz"
-limactl shell --workdir=/ "$instance" -- bash -s -- "$remote_tmp" "$HOME" <<'RECEIVER'
+copy_to_guest "$snapshot/config.tar.gz" "$remote_tmp/config.tar.gz"
+"${guest_command[@]}" bash -s -- "$remote_tmp" "$HOME" "host.$backend.internal" <<'RECEIVER'
 set -euo pipefail
 umask 077
 incoming=$1
 host_home=$2
+host_address=$3
 state="$HOME/.local/state/pi-config-sync"
 export PATH="$HOME/.local/bin:$HOME/bin:$PATH"
 export PI_CODING_AGENT_DIR="$HOME/.pi/agent"
@@ -96,11 +94,11 @@ if [[ -f $models ]]; then
 	if [[ -f $HOME/.pi/agent/models.json ]]; then
 		guest_url=$(jq -r '.providers.local.baseUrl // empty' "$HOME/.pi/agent/models.json")
 	fi
-	jq --arg url "$guest_url" '
+	jq --arg url "$guest_url" --arg host "$host_address" '
 		if .providers.local.baseUrl then
 			.providers.local.baseUrl |= (if $url != "" then $url
-			else sub("://localhost"; "://host.lima.internal")
-			| sub("://127\\.0\\.0\\.1"; "://host.lima.internal") end)
+			else sub("://localhost(?=[:/]|$)"; "://" + $host)
+			| sub("://127\\.0\\.0\\.1(?=[:/]|$)"; "://" + $host) end)
 		else . end' "$models" >"$models.tmp"
 	mv "$models.tmp" "$models"
 fi

@@ -17,6 +17,28 @@ reporting), so keep Lima VMs short-lived and stop `lab` when idle.
 no `/mnt/mac`, no Mac commands, but the Mac's SSH agent is forwarded, so any process
 in it can use your keys while it runs. Don't run untrusted code there.
 
+## Pi on dev
+
+With Pi and Node/npm on the guest PATH, stop guest Pi sessions and run on the Mac:
+
+```sh
+bash ~/configs/macos/sync-pi-config.sh --orb
+bash ~/configs/macos/sync-pi-auth.sh --orb
+```
+
+Both commands default to OrbStack machine `dev`; pass another name after `--orb`
+to select it. Config sync deploys the Mac's manifest-selected main profile and
+reinstalls extension dependencies and Pi packages on Linux. It preserves an
+existing guest local-model URL; fresh loopback URLs use `host.orb.internal`.
+
+Auth sync replaces `~/.pi/agent/{auth,mcp-auth}.json` with private, atomic copies.
+It does not copy browser profiles, environment secrets or keychain entries.
+Restart guest Pi afterwards. Repeat auth sync after re-authenticating on the Mac;
+OAuth refresh-token rotation can invalidate the other copy.
+
+For Lima, use `--lima [instance]`. The original `[instance]` invocation still
+works and defaults to `linux-dev`; that old instance has been deleted.
+
 ## Golden image
 
 `deb13-golden.yaml` + `provision.sh`: Debian 13 arm64, ZFS from trixie-backports

@@ -2,6 +2,17 @@
 # Exercise the real receiver against disposable homes; never use real credentials.
 set -euo pipefail
 script=$(cd "$(dirname "$0")" && pwd)/sync-pi-auth.sh
+sync_args=("$@")
+export FIXTURE_BACKEND=lima FIXTURE_INSTANCE=linux-dev
+case ${1:-} in
+	--orb)
+		FIXTURE_BACKEND=orb
+		FIXTURE_INSTANCE=${2:-dev}
+		;;
+	--lima) FIXTURE_INSTANCE=${2:-linux-dev} ;;
+	"") ;;
+	*) FIXTURE_INSTANCE=$1 ;;
+esac
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 export HOME="$fixture/host" FIXTURE_GUEST_HOME="$fixture/guest"
@@ -15,7 +26,7 @@ case $1 in
 shell)
 	shift
 	[[ $1 == --workdir=/ ]]; shift
-	[[ $1 == linux-dev ]]; shift
+	[[ $FIXTURE_BACKEND == lima && $1 == "$FIXTURE_INSTANCE" ]]; shift
 	[[ $1 == -- ]]; shift
 	HOME="$FIXTURE_GUEST_HOME" exec "$@"
 	;;
@@ -28,11 +39,21 @@ copy)
 *) exit 2 ;;
 esac
 MOCK
-chmod +x "$fixture/bin/limactl"
+cat >"$fixture/bin/orb" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $FIXTURE_BACKEND == orb && $1 == -m && $2 == "$FIXTURE_INSTANCE" ]]
+shift 2
+[[ $1 == -w && $2 == / ]]
+shift 2
+[[ ${3:-} != 'cat > "$1"' || ${FAIL_COPY:-0} == 0 ]] || exit 9
+HOME="$FIXTURE_GUEST_HOME" exec "$@"
+MOCK
+chmod +x "$fixture/bin/"*
 printf '{"test-provider":{"type":"api_key","key":"not-a-real-token"}}\n' >"$HOME/.pi/agent/auth.json"
 printf '{"fixture-mcp":{}}\n' >"$HOME/.pi/agent/mcp-auth.json"
 
-run_sync() { bash "$script" >"$fixture/output" 2>&1; }
+run_sync() { bash "$script" "${sync_args[@]}" >"$fixture/output" 2>&1; }
 assert_no_staging() {
 	if compgen -G "$FIXTURE_GUEST_HOME/.pi/agent/.auth-sync.*" >/dev/null; then
 		printf 'FAIL: credential staging file remains\n' >&2
@@ -92,3 +113,9 @@ if run_sync; then
 	exit 1
 fi
 printf 'PASS: refuses a source with no credential stores\n'
+for invalid in '../invalid' '--unknown'; do
+	if bash "$script" "${sync_args[@]}" "$invalid" >"$fixture/output" 2>&1; then exit 1; fi
+done
+bash "$script" --help >"$fixture/output" 2>&1
+grep -q -- '--orb' "$fixture/output"
+printf 'PASS: rejects invalid arguments; documents both backends\n'

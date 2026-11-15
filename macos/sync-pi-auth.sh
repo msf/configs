@@ -3,15 +3,8 @@
 set -euo pipefail
 umask 077
 
-[[ $# -le 1 ]] || {
-	printf 'Usage: %s [lima-instance]\n' "$0" >&2
-	exit 1
-}
-instance=${1:-linux-dev}
-[[ $instance =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || {
-	printf 'Invalid Lima instance name.\n' >&2
-	exit 1
-}
+# shellcheck source=sync-pi-vm.sh
+source "$(dirname "$0")/sync-pi-vm.sh" "$@"
 
 snapshot=$(mktemp -d)
 remote_tmp=
@@ -19,7 +12,7 @@ cleanup() {
 	rm -rf -- "$snapshot"
 	if [[ -n $remote_tmp ]]; then
 		# Cleanup is best-effort if the VM disconnected during the transfer.
-		limactl shell --workdir=/ "$instance" -- rm -f -- "$remote_tmp" ||
+		"${guest_command[@]}" rm -f -- "$remote_tmp" ||
 			printf 'Warning: could not remove guest temporary file %s\n' "$remote_tmp" >&2
 	fi
 }
@@ -45,7 +38,7 @@ done
 for name in "${files[@]}"; do
 	# Expand HOME and positional arguments in the guest, not on macOS.
 	# shellcheck disable=SC2016
-	remote_tmp=$(limactl shell --workdir=/ "$instance" -- bash -c '
+	remote_tmp=$("${guest_command[@]}" bash -c '
 		set -euo pipefail
 		umask 077
 		install -d -m 700 "$HOME/.pi/agent"
@@ -55,10 +48,10 @@ for name in "${files[@]}"; do
 		fi
 		mktemp "$HOME/.pi/agent/.auth-sync.XXXXXXXX"
 	' -- "$name")
-	limactl copy --backend=scp "$snapshot/$name" "$instance:$remote_tmp"
+	copy_to_guest "$snapshot/$name" "$remote_tmp"
 	# Expand HOME and positional arguments in the guest, not on macOS.
 	# shellcheck disable=SC2016
-	limactl shell --workdir=/ "$instance" -- bash -c '
+	"${guest_command[@]}" bash -c '
 		set -euo pipefail
 		if ! jq -e objects "$1" >/dev/null 2>&1; then
 			printf "Invalid transferred credential JSON.\n" >&2

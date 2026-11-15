@@ -6,8 +6,9 @@
 > [vmlab/README.md](vmlab/README.md). Guest-only work was saved to
 > `~/.local/state/linux-dev/retired-2026-11-13/` on the Mac: `--all` git bundles of
 > `~/configs` (3 commits that were never pushed) and `~/play/msfblkdev`, plus its
-> untracked files. `sync-pi-config.sh`/`sync-pi-auth.sh` still need a Lima instance
-> name if Pi-in-Linux returns. The rest of this page is history.
+> untracked files. `sync-pi-config.sh`/`sync-pi-auth.sh` now support `--orb [machine]`
+> (default `dev`) and retain `--lima [instance]`; see [Pi on dev](vmlab/README.md#pi-on-dev).
+> The rest of this page is history.
 
 `darwin/linux-dev.yaml` defines a persistent Ubuntu 26.04 ARM64 VM for Linux
 storage development. Lima is already in `darwin/packages.nix`. The VZ backend
