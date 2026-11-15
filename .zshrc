@@ -41,6 +41,12 @@ else
   alias la='ls -a --color=auto'
   alias ll='ls -aihlrt --color=auto'
 fi
+if (( $+commands[eza] )); then
+  alias ls='eza --classify'
+  alias l='eza'
+  alias la='eza --all'
+  alias ll='eza --all --long --inode --sort=modified --reverse'
+fi
 alias rm='\rm -i'
 alias cp='cp -i'
 alias mv='mv -i'

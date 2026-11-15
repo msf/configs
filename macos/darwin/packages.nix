@@ -41,6 +41,8 @@ in
     # shell and terminal
     bash # macOS ships bash 3.2; repo scripts use `#!/usr/bin/env bash`
     tmux
+    mosh
+    eza
     fzf
     direnv
     tree
@@ -57,12 +59,14 @@ in
 
     # search and data
     ripgrep
+    silver-searcher-ng # ag; maintained PCRE2 fork
     fd
     yq-go
     poppler-utils # pdftotext for Pi web_read
     ntn # official Notion CLI
 
     # development
+    hyperfine
     go
     rustup # projects pin toolchains with rust-toolchain.toml
     uv
@@ -79,6 +83,7 @@ in
     # monitoring
     htop
     btop
+    bottom # btm
     ncdu
     smartmontools
 
