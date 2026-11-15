@@ -7,6 +7,8 @@ NAME=pi-searxng
 PORT=${SEARXNG_PORT:-28100}
 # Pinned for reproducibility. Engine scrapers age: bump the digest deliberately (tools/README.md).
 IMAGE=searxng/searxng@sha256:76b0bf285aca014c7191fc4d9234c4bfb358624ac33d8883833d496c059ec072
+# The image's searxng uid, which owns its volumes. The image never drops root on its own.
+RUN_AS=977:977
 SETTINGS=$(dirname "$(readlink -f "$0")")/settings.yml
 HEALTH_URL=http://127.0.0.1:$PORT/healthz
 HEALTH_WAIT_S=30
@@ -20,9 +22,9 @@ start() {
 		echo "searxng: settings must be a regular file: $SETTINGS" >&2
 		return 1
 	fi
-	want="$IMAGE 127.0.0.1:$PORT bind:$SETTINGS:false"
+	want="$IMAGE 127.0.0.1:$PORT user:$RUN_AS bind:$SETTINGS:false"
 	have=$(docker inspect --format \
-		'{{.Config.Image}} {{(index (index .HostConfig.PortBindings "8080/tcp") 0).HostIp}}:{{(index (index .HostConfig.PortBindings "8080/tcp") 0).HostPort}}{{range .Mounts}}{{if eq .Destination "/etc/searxng/settings.yml"}} {{.Type}}:{{.Source}}:{{.RW}}{{end}}{{end}}' \
+		'{{.Config.Image}} {{(index (index .HostConfig.PortBindings "8080/tcp") 0).HostIp}}:{{(index (index .HostConfig.PortBindings "8080/tcp") 0).HostPort}} user:{{.Config.User}}{{range .Mounts}}{{if eq .Destination "/etc/searxng/settings.yml"}} {{.Type}}:{{.Source}}:{{.RW}}{{end}}{{end}}' \
 		"$NAME" 2>/dev/null || true)
 	if [ -n "$have" ] && [ "$have" != "$want" ]; then
 		docker rm -f "$NAME" >/dev/null
@@ -32,6 +34,8 @@ start() {
 		# The secret only signs SearXNG's own cookies, so a fresh one per container is enough.
 		if ! docker run -d --name "$NAME" --restart unless-stopped \
 			-p "127.0.0.1:$PORT:8080" \
+			--user "$RUN_AS" --cap-drop ALL --security-opt no-new-privileges \
+			--read-only --tmpfs /tmp --memory 512m --memory-swap 512m --pids-limit 128 \
 			-e SEARXNG_SECRET="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" \
 			--mount "type=bind,src=$SETTINGS,dst=/etc/searxng/settings.yml,readonly" \
 			"$IMAGE" >/dev/null; then

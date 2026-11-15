@@ -49,7 +49,9 @@ function fixture(t: TestContext) {
   const source = readFileSync(script, "utf8");
   const image = source.match(/^IMAGE=(.+)$/m)?.[1];
   assert.ok(image, "the startup script must pin its image");
-  const base = `${image} 127.0.0.1:28100`;
+  const runAs = source.match(/^RUN_AS=(.+)$/m)?.[1];
+  assert.ok(runAs, "the startup script must set a non-root uid");
+  const base = `${image} 127.0.0.1:28100 user:${runAs}`;
   const mount = ` bind:${settings}:false`;
   return {
     settings,
@@ -110,6 +112,11 @@ test("recreates a container with a writable settings mount", (t) => {
 test("recreates a container after an image change", (t) => {
   const f = fixture(t);
   assertRecreated(f.start("searxng/searxng:old 127.0.0.1:28100"), f.settings);
+});
+
+test("recreates a container that runs as root", (t) => {
+  const f = fixture(t);
+  assertRecreated(f.start(f.base.replace(/ user:\S+$/, " user:")), f.settings);
 });
 
 test("recreates a container after a port change", (t) => {
