@@ -29,6 +29,7 @@ if [[ $OSTYPE == darwin* ]]; then
   alias linuxsh='orb -m dev'
   alias vmlab='~/configs/macos/vmlab/vmlab'
   alias shlab='~/configs/macos/vmlab/vmlab lab shell'
+  alias tailscale="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
   # Node comes from Nix (read-only); global npm packages (pi, codex) go to ~/.local
   export NPM_CONFIG_PREFIX=$HOME/.local
   alias ls='ls -GFv'
@@ -161,3 +162,10 @@ fi
 # >>> railway initialize >>>
 [[ -r "$HOME/.railway/env" ]] && source "$HOME/.railway/env"
 # <<< railway initialize <<<
+eval "$(/usr/bin/env PATH_HELPER_ROOT="$HOME/.raildev" /usr/libexec/path_helper -s)"
+
+# raildev shell completion
+[[ -r "$HOME/.raildev/completions/_raildev" ]] && { fpath=("$HOME/.raildev/completions" $fpath); autoload -Uz compinit; (( $+functions[compdef] )) || compinit -i; autoload -Uz _raildev; compdef _raildev raildev; }
+
+# railway mise..
+(( $+commands[mise] )) && eval "$(mise activate zsh)"
