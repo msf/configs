@@ -34,6 +34,12 @@
       com.apple.keyboard.modifiermapping.26980-128-0 \
       ${lib.escapeShellArg (lib.generators.toPlist { escape = true; } id80ModifierMapping)}
 
+    # Spotlight menu visibility also has per-host preferences on macOS 26.
+    /usr/bin/sudo -H -u ${lib.escapeShellArg config.system.primaryUser} \
+      /usr/bin/defaults -currentHost write com.apple.Spotlight MenuItemHidden -bool false
+    /usr/bin/sudo -H -u ${lib.escapeShellArg config.system.primaryUser} \
+      /usr/bin/defaults -currentHost write com.apple.controlcenter Spotlight -int 2
+
     # Merge Mission Control bindings without replacing unrelated system shortcuts.
     # Symbolic hotkey IDs: 79/81 = left/right; 118–126 = desktops 1–9.
     /usr/bin/sudo -H -u ${lib.escapeShellArg config.system.primaryUser} \
@@ -166,7 +172,33 @@
         allowApplePersonalizedAdvertising = false;
         allowIdentifierForAdvertising = false;
       };
-      "com.apple.assistant.support"."Assistant Enabled" = false;
+      "com.apple.assistant.support" = {
+        "Assistant Enabled" = false;
+        # Preserve the raw Search sharing choice captured on macOS 26.7.3.
+        "Search Queries Data Sharing Status" = 2;
+      };
+      # Capture settings only, not Spotlight's usage counters or onboarding state.
+      "com.apple.Spotlight" = {
+        "NSStatusItem VisibleCC Item-0" = true;
+        DisabledUTTypes = [ ];
+        EnabledPreferenceRules = [
+          "Custom.relatedContents"
+          "com.apple.AppStore"
+          "com.apple.iBooksX"
+          "com.apple.AddressBook"
+          "com.apple.Dictionary"
+          "com.apple.mail"
+          "com.apple.MobileSMS"
+          "com.apple.Notes"
+          "com.apple.Photos"
+          "com.apple.podcasts"
+          "com.apple.reminders"
+          "com.apple.Safari"
+          "com.apple.shortcuts"
+          "com.apple.tips"
+          "com.apple.VoiceMemos"
+        ];
+      };
       "com.apple.Siri" = {
         StatusMenuVisible = false;
         VoiceTriggerUserEnabled = false;
