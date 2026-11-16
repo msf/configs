@@ -21,6 +21,7 @@
       "ffmpeg"
       "glances" # Pinned nixpkgs version depends on insecure python-jose.
       "go"
+      "mise"
       "pgcli"
       "yt-dlp"
     ];
