@@ -15,6 +15,15 @@
   networking.localHostName = "liskov";
   networking.computerName = "liskov";
 
+  # DNS applies to every Wi-Fi SSID and this wired adapter, not the Tailscale service.
+  networking.knownNetworkServices = [ "Wi-Fi" "USB 10/100/1000 LAN" ];
+  networking.dns = [
+    "1.1.1.1"
+    "8.8.4.4"
+    "2606:4700:4700::1111"
+    "2001:4860:4860::8844"
+  ];
+
   system.primaryUser = "miguel";
   users.users.miguel.home = "/Users/miguel";
 
