@@ -80,6 +80,12 @@ PACKAGES=(
   protobuf-compiler
   # kernel-feature smoke / ops tools
   fio lvm2 thin-provisioning-tools btrfs-progs util-linux kmod
+  # Server debug tools (perf/eBPF/tracing, processes, I/O, disks, network). x86-only
+  # cpuid/msr-tools are omitted; kernel-level tools see OrbStack's shared kernel.
+  linux-perf bpftrace bpftool trace-cmd numactl sysstat strace ltrace gdb
+  htop iotop lsof procps psmisc nvme-cli smartmontools xfsprogs ncdu pigz
+  tcpdump ethtool iftop bind9-dnsutils iputils-ping iproute2 netcat-openbsd wireguard-tools
+  stress-ng apache2-utils fdisk wget vim-nox
   # amd64 cross toolchain + multiarch libs (Debian names; same as the Ubuntu script)
   gcc-x86-64-linux-gnu g++-x86-64-linux-gnu
   libc6:amd64 libc6-dev:amd64 libssl-dev:amd64 zlib1g-dev:amd64

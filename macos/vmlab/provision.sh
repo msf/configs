@@ -3,7 +3,7 @@
 # Lima reruns provisioning on every boot; the stamp makes reruns and clones no-ops.
 set -euo pipefail
 
-recipe="v1 kernel=${PARAM_KERNEL} flavor=${PARAM_KFLAVOR}"
+recipe="v2 kernel=${PARAM_KERNEL} flavor=${PARAM_KFLAVOR}"
 state=/var/lib/vmlab
 if [ -f "$state/provisioned" ] && [ "$(cat "$state/provisioned")" = "$recipe" ]; then
   exit 0
@@ -53,11 +53,14 @@ apt_get install --no-install-recommends \
   busybox-static qemu-utils fio stress-ng tmux vim less file \
   lvm2 thin-provisioning-tools btrfs-progs xfsprogs e2fsprogs dosfstools parted \
   linux-perf bpftrace bpftool trace-cmd blktrace strace ltrace gdb \
-  numactl sysstat iproute2 iputils-ping tcpdump ethtool lsof psmisc
+  numactl sysstat iproute2 iputils-ping tcpdump ethtool lsof psmisc \
+  htop iotop iftop nvme-cli smartmontools ncdu pigz bind9-dnsutils netcat-openbsd \
+  wireguard-tools apache2-utils wget
 
 # The kernel the image must boot: the snapshot ABI, else the newest installed.
 # Older kernels are purged after the first reboot (vmlab golden), so grub's
 # default entry is this one.
+# shellcheck disable=SC2012  # module dir names are kernel versions; ls | sort -V is exact
 [ -n "$ktarget" ] || ktarget=$(ls /lib/modules | sort -V | tail -1)
 [ -d "/lib/modules/$ktarget" ] || { echo "kernel $ktarget not installed" >&2; exit 1; }
 find "/lib/modules/$ktarget" -name 'zfs.ko*' | grep -q . || dkms autoinstall -k "$ktarget"
