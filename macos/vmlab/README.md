@@ -17,6 +17,18 @@ reporting), so keep Lima VMs short-lived and stop `lab` when idle.
 no `/mnt/mac`, no Mac commands, but the Mac's SSH agent is forwarded, so any process
 in it can use your keys while it runs. Don't run untrusted code there.
 
+## Clean Cargo builds on dev
+
+From this directory on the Mac, run `./devclean` to list Cargo caches directly
+under `dev:~/target`, largest first. `./devclean remove NAME` previews one cache;
+append `--apply` to delete it. Finish any jobs using its binaries first. Project
+checkouts, `/var/tmp` test results, and Lima disks are outside its scope.
+
+OrbStack normally returns unused blocks automatically. If Mac free space lags,
+`./devclean trim` requests discard on the guest root filesystem. Compare the
+reported host free space and allocated size (`du`) of the shared OrbStack image,
+not its nominal file length. Never remove or truncate the image itself.
+
 ## Pi on dev
 
 With Pi and Node/npm on the guest PATH, stop guest Pi sessions and run on the Mac:

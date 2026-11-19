@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Mac-side cleanup for the OrbStack build machine, not Lima.
+set -euo pipefail
+
+usage() {
+  printf '%s\n' 'devclean                         list Cargo caches in dev:~/target' \
+    'devclean remove NAME [--apply]   preview or delete one named cache' \
+    'devclean trim                    request discard of already-free guest blocks'
+}
+
+die() { printf 'devclean: %s\n' "$*" >&2; exit 1; }
+mode=${1:-list}
+name=${2:-}
+case $mode in
+  list|trim) (( $# <= 1 )) || die "unexpected arguments" ;;
+  remove) [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die 'expected a cache name, not a path'
+    [[ $# == 2 || ( $# == 3 && $3 == --apply ) ]] || die 'expected remove NAME [--apply]' ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+image="$HOME/Library/Group Containers/HUAQ24HBR6.dev.orbstack/data/data.img.raw"
+report() {
+  df -h "$HOME"
+  if [[ -f $image ]]; then du -h "$image"; fi
+}
+report
+if [[ $mode == trim ]]; then
+  orb -m dev sudo -n fstrim -v /
+else
+  orb -m dev bash -s -- "$mode" "$name" "${3:-}" <<'GUEST'
+set -euo pipefail
+root=$HOME/target
+[[ -d $root ]] || { [[ $1 == list ]] && exit 0; exit 1; }
+[[ $(realpath -- "$root") == "$root" && $(findmnt -n -o TARGET -T "$root") == / ]] || {
+  echo 'refusing redirected target root' >&2; exit 1;
+}
+is_cache() {
+  local tag=$1/CACHEDIR.TAG
+  [[ -d $1 && ! -L $1 && -f $tag && ! -L $tag ]] &&
+    grep -Fxq '# This file is a cache directory tag created by cargo.' "$tag"
+}
+if [[ $1 == list ]]; then
+  for cache in "$root"/*; do
+    if is_cache "$cache"; then du -shx -- "$cache"; fi
+  done | sort -hr
+  exit 0
+fi
+cache=$root/$2
+is_cache "$cache" || { echo 'not a Cargo cache' >&2; exit 1; }
+# The CLI limits names to plain basenames. Refuse bind mounts as well as
+# different filesystems: rm --one-file-system alone misses same-device binds.
+mounts=$(findmnt -rn -o TARGET)
+while IFS= read -r mount; do
+  [[ $mount != "$cache" && $mount != "$cache/"* ]] || { echo 'cache contains a mount' >&2; exit 1; }
+done <<< "$mounts"
+du -shx -- "$cache"
+if [[ $3 != --apply ]]; then echo 'Preview only; nothing removed.'; exit 0; fi
+if pgrep -x 'cargo|rustc' >/dev/null; then echo 'build running; refusing cleanup' >&2; exit 1; fi
+rm -rf --one-file-system -- "$cache"
+printf 'Removed %s\n' "$cache"
+GUEST
+fi
+if [[ $mode == trim || ${3:-} == --apply ]]; then report; fi
