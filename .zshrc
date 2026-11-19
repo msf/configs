@@ -167,5 +167,11 @@ eval "$(/usr/bin/env PATH_HELPER_ROOT="$HOME/.raildev" /usr/libexec/path_helper 
 # raildev shell completion
 [[ -r "$HOME/.raildev/completions/_raildev" ]] && { fpath=("$HOME/.raildev/completions" $fpath); autoload -Uz compinit; (( $+functions[compdef] )) || compinit -i; autoload -Uz _raildev; compdef _raildev raildev; }
 
-# railway mise..
+# Activate mise once using the configured PATH.
 (( $+commands[mise] )) && eval "$(mise activate zsh)"
+
+# Chain the previous Bash startup file when the local raildev hook is installed.
+if [[ -r "$HOME/.config/mise/raildev.bash" && "${BASH_ENV:-}" != "$HOME/.config/mise/raildev.bash" ]]; then
+  export RAILDEV_ORIGINAL_BASH_ENV="${BASH_ENV:-}"
+  export BASH_ENV="$HOME/.config/mise/raildev.bash"
+fi
