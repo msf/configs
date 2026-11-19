@@ -39,6 +39,7 @@
       "obsidian"
       "rectangle"
       "slack"
+      "spotify"
       "stats"
       "visual-studio-code"
     ];
