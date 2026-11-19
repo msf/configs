@@ -1,7 +1,7 @@
 {
   "lastChangelogVersion": "1.4.0",
   "defaultProvider": "openai-codex",
-  "defaultModel": "gpt-6-astra",
+  "defaultModel": "gpt-6.2-astra",
   "hideThinkingBlock": false,
   "defaultThinkingLevel": "high",
   "compaction": {
@@ -10,14 +10,14 @@
     "keepRecentTokens": 20000
   },
   "enabledModels": [
-    "anthropic/claude-fable-5-1",
-    "openai-codex/gpt-6-astra",
+    "openai-codex/gpt-6.2-astra",
     "anthropic/claude-opus-5-5",
-    "openai-codex/gpt-6.1-sol",
+    "openai-codex/gpt-6.2-sol",
     "anthropic/claude-sonnet-5-5",
-    "openai-codex/gpt-5.6-terra",
+    "openai-codex/gpt-6.1-terra",
+    "anthropic/claude-haiku-5-5",
     "local/qwen38-27b",
-    "openai-codex/gpt-6-luna"
+    "anthropic/claude-fable-5-2"
   ],
   "steeringMode": "all",
   "followUpMode": "all",
@@ -40,6 +40,6 @@
   "modelThinkingLevels": {
     "anthropic/claude-fable-5-1": "high",
     "openai-codex/gpt-5.6-sol": "xhigh",
-    "openai-codex/gpt-6-astra": "high"
+    "openai-codex/gpt-6.2-astra": "high"
   }
 }

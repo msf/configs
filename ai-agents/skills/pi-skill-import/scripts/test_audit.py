@@ -276,7 +276,7 @@ class AuditTest(unittest.TestCase):
             path = Path(directory) / "SKILL.md"
             path.write_text("---\nname: example\ndescription: >\n  Works.\n---\n")
             self.assertEqual(parse_frontmatter(path)["description"], "Works.")
-        self.assertEqual(model_id("openai-codex/gpt-6.1-sol:xhigh"), "openai-codex/gpt-6.1-sol")
+        self.assertEqual(model_id("openai-codex/gpt-6.2-sol:xhigh"), "openai-codex/gpt-6.2-sol")
 
 
 if __name__ == "__main__":
