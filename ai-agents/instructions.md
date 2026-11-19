@@ -34,6 +34,8 @@ Broad behavioral operating rules. Domain knowledge (code, k8s, Go, review) lives
 
 # Terminal UX
 
+- In replies, show each local file as its full, copyable Unix path in backticks (e.g. `/path/to/report.md`). Expand `~` and relative paths. Do not use Markdown links or `file://` URLs for local files.
+
 - Keep long-running commands quiet and the conversation responsive. Use background execution with short status checks; bound synchronous calls with timeouts. Progress bars and interactive UIs are opt-in.
 - User-facing commands must work in zsh. Run agent commands in Bash, selecting it directly when supported. Avoid nested shell quoting; use files for complex scripts.
 - For ad-hoc Python on this machine, use `uv run --quiet --with <pkg> python ...`, not system pip or manual venvs.
