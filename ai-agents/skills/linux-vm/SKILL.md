@@ -26,12 +26,15 @@ V=<this skill dir>/scripts/linux-vm
 $V run <cmd...>     # start dev if needed, sync the project, run <cmd> in the matching guest dir
 $V sync             # sync only; prints the guest dir (~/src/<path below the Mac home>)
 $V path             # print the guest dir
-$V setup            # (re)install toolchains; idempotent
+$V clean            # reclaim idle managed workspaces; active jobs keep their lease
+$V setup-cleanup    # existing machine: install the boot + six-hour recovery timer
+$V setup            # install toolchains and recovery timer
 ```
 
 - The project is the Git work tree or the current directory, and it must be below the Mac home directory.
 - A Git project sends exactly the files Git sees (tracked, plus untracked files that are not ignored) and `.git`. Submodule contents are not sent. A non-Git directory sends all its files. A dangling tracked symlink makes rsync fail; export with `git archive` instead.
-- A file is deleted in the guest only after an earlier sync sent it and the Mac no longer has it. Guest-created files, such as `target/` or other build outputs, persist; delete large target dirs when done.
+- `run` keeps the checkout as the working directory but gives each invocation fresh `CARGO_TARGET_DIR`, `GOCACHE`, `GOTMPDIR`, `TMPDIR`, and `BUILD_WORKSPACE`. Put **all** generated data there, including test volumes and non-Cargo build outputs. Don't hard-code `/var/tmp`, a checkout-local `target`, or a shared target tree. Bundle build, tests and export into one foreground invocation. Copy requested artifacts out before it exits; everything in the workspace is disposable even on success.
+- Sync manages source files, not arbitrary outputs left in the checkout. Raw `orb` commands bypass the wrapper. Never reset the entire machine or recursively clean the shared home to recover space.
 - Copy results back with `orb -m dev cat <file> > <mac-dest>` or `scp dev@orb:<file> <mac-dest>`.
 - `<cmd>` runs without a shell. Wrap anything that the guest must expand (`~`, `$(...)`, `&&`, globs) in `sh -c '...'` with single quotes, or the Mac shell expands it first.
 - Mac environment variables are not forwarded: `$V run env FOO=bar <cmd>`.
@@ -56,7 +59,9 @@ $V run sh -c 'mkdir -p ~/out && GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-linux-gnu-g
 `vmlab` (`~/configs/macos/vmlab/vmlab`) clones a stopped Debian 13 golden VM (`golden-<tag>`: chosen kernel, ZFS, nested KVM with the vgic trap, gcc, fio, bpftrace, lvm2) into `t-<task>` in about 10 s. One VM per task; never use another session's `t-*` VM.
 
 ```sh
-vmlab new <task>                    # booted; 64 GiB data disk with VG lab / zpool lab / btrfs scratch
+vmlab once --input ./fixture -- ./test.sh   # default: fresh VM; archive out/, remove VM and its new disk
+# For an explicitly multi-step interactive session only:
+vmlab new <task>                    # caller owns teardown with vmlab rm
 vmlab put <task> <mac paths>...     # -> /lab/in (read-only in the guest)
 vmlab run <task> ./test.sh          # root, 30 min timeout; log and /lab/out land in ~/.cache/vmlab/vms/t-<task>/out
 vmlab ab <task> ./test.sh <dirA> <dirB>   # same script in two fresh clones, diff of out/
@@ -64,6 +69,7 @@ vmlab shell <task> ; vmlab rm <task> ; vmlab gc [--yes]
 ```
 
 - Inside: `sudo labctl zvol|lv|fs|subvol <task> ...` creates task-scoped storage; `sudo labctl drop <task>` removes it.
+- On handoff distinguish exported evidence from cleanup: check VM and disk inventory. For a deliberately retained interactive VM, run `vmlab keep`, stop it, and record the VM, disk and reason. Neither age nor a detached disk is evidence that another job no longer needs it. `gc` is a preview unless passed `--yes`; it skips running, retained and unrecorded VMs and does not sweep orphan disks.
 - Ship static binaries or binaries built on Debian 13 (`dev`); glibc is 2.41.
 - Write test steps to a script file and `vmlab run` it; avoid inline `bash -c` quoting and self-matching `pkill -f`.
 - Always run a negative control (the unfixed build must fail).

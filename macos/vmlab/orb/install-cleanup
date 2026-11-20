@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Root in the guest. Read the versioned Python runner on stdin, never from user home.
+set -euo pipefail
+user=${1:?requires build user}
+[[ $(id -u) == 0 && $user =~ ^[a-z_][a-z0-9_-]*$ ]]
+uid=$(id -u "$user")
+[[ $uid != 0 ]]
+install -d -m755 /usr/local/libexec
+helper=/usr/local/libexec/linux-vm-workspace
+staged=$(mktemp "$helper.XXXXXX")
+trap 'rm -f -- "$staged"' EXIT
+cat > "$staged"
+chmod 755 "$staged"
+mv -f "$staged" "$helper"
+cat >/etc/systemd/system/linux-vm-clean@.service <<'UNIT'
+[Unit]
+Description=Remove abandoned Linux build workspaces for %i
+[Service]
+Type=oneshot
+User=%i
+ExecStart=/usr/local/libexec/linux-vm-workspace clean
+NoNewPrivileges=true
+UNIT
+cat >/etc/systemd/system/linux-vm-clean@.timer <<'UNIT'
+[Unit]
+Description=Recover abandoned Linux build workspaces after boot and every six hours
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=6h
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now "linux-vm-clean@$user.timer"

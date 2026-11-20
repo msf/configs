@@ -7,6 +7,8 @@
 # Then, as root inside it:
 #   orb -m dev -u root env RO_MOUNT=<guest-dir> bash -s -- "$USER" < orb-dev-setup.sh
 #
+# Prefer `linux-vm setup` from the Mac: it also provisions workspace recovery.
+# If provisioning manually, follow this step with `linux-vm setup-cleanup`.
 # Env: GO_VERSION (default 1.26.8); RUST_PIN (extra pinned toolchain, optional);
 # RO_MOUNT (remount that host share read-only at boot; empty = skip).
 set -euo pipefail

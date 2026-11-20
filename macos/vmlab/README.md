@@ -17,7 +17,22 @@ reporting), so keep Lima VMs short-lived and stop `lab` when idle.
 no `/mnt/mac`, no Mac commands, but the Mac's SSH agent is forwarded, so any process
 in it can use your keys while it runs. Don't run untrusted code there.
 
-## Clean Cargo builds on dev
+## Build on dev without leaving scratch
+
+The checkout and toolchains persist. Build outputs and test scratch belong to one foreground job. From the project directory on the Mac:
+
+```sh
+V="$HOME/.agents/skills/linux-vm/scripts/linux-vm"
+"$V" run sh -ec 'cargo build; cargo test'  # one target tree for both commands
+"$V" clean                               # recover idle jobs after an interruption
+"$V" setup-cleanup                       # existing machine: install the recovery timer
+```
+
+`run` creates an empty Btrfs subvolume per invocation on `dev`, not a snapshot of the checkout. It sets `CARGO_TARGET_DIR`, `GOCACHE`, `GOTMPDIR` and `TMPDIR`; point other outputs, including test disk images, at `$BUILD_WORKSPACE`. Copy results you need out before returning. Direct `orb` commands, hard-coded temp paths and detached daemons are outside this contract. The synced checkout is **not** rolled back.
+
+On exit the runner removes the workspace. After a crash, the next run or `clean` reaps idle workspaces; a held job lease protects active ones. `setup` includes the optional systemd recovery timer: five minutes after boot and every six hours thereafter. Check it with `orb -m dev systemctl list-timers 'linux-vm-clean@*'`. The timer never resets the whole machine. No baseline snapshot needs to be maintained for an empty build directory.
+
+### Legacy Cargo caches
 
 From this directory on the Mac, run `./devclean` to list Cargo caches directly
 under `dev:~/target`, largest first. `./devclean remove NAME` previews one cache;
@@ -73,6 +88,10 @@ ublk, io_uring, LVM thin + xfs, btrfs subvolumes) and writes `/etc/vmlab-golden`
 a stamp makes reruns and clones no-ops.
 
 ## Disposable test VMs
+
+For a single test, use `vmlab once --input ./fixture -- ./test.sh`. Write requested results to `/lab/out`; the host keeps the output directory while `once` removes its clone, staged inputs, and newly allocated disk, including after a failed test. `ab` scopes both clones the same way unless you request `--keep`. A host crash can interrupt teardown. Inspect VM and disk inventory rather than assuming export means cleanup.
+
+Use `new` only when you need to keep a VM across commands. Its caller owns `rm`. To hand off a retained volume, mark the VM with `keep`, stop it, and record both names. `gc` previews expired, stopped, recorded clones without a keep marker; `--yes` applies. It never grants permission to delete an unrecorded or detached disk.
 
 ```sh
 vmlab new <task> [--from TAG] [--disk 64GiB|0] [--cpus 8] [--memory 8] [--raw-disk]

@@ -2,7 +2,9 @@
 # linux-vm — run commands for the current Mac project inside the OrbStack machine
 # `dev` (Debian 13 arm64; set LINUX_VM_MACHINE to use another machine).
 #
-#   linux-vm run <cmd...>   sync the project into the guest, then run <cmd> there
+#   linux-vm run <cmd...>   sync project; run with a disposable Cargo target and TMPDIR
+#   linux-vm clean          recover abandoned build workspaces only
+#   linux-vm setup-cleanup  install/enable the guest boot and six-hour cleanup timer
 #   linux-vm sync           sync only; prints the guest project directory
 #   linux-vm path           print the guest project directory without syncing
 #   linux-vm setup          install/repair toolchains with orb-dev-setup.sh (idempotent;
@@ -20,6 +22,7 @@ set -euo pipefail
 readonly VM="${LINUX_VM_MACHINE:-dev}"
 SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 readonly SCRIPT_DIR
+readonly WORKSPACE_DIR="$SCRIPT_DIR/../../../../macos/vmlab/orb"
 readonly SETUP_SCRIPT="$SCRIPT_DIR/../../../../macos/vmlab/orb-dev-setup.sh"
 GUEST_HOME="/home/$(id -un)"
 readonly GUEST_HOME
@@ -113,8 +116,14 @@ sync_project() {
   echo "$guest"
 }
 
+setup_cleanup() {
+  local guest_root_install
+  guest_root_install=$(cat "$WORKSPACE_DIR/install-cleanup")
+  orb -m "$VM" -u root bash -c "$guest_root_install" _ "$(id -un)" < "$WORKSPACE_DIR/build-workspace.py"
+}
+
 main() {
-  local cmd="${1:-}" workdir
+  local cmd="${1:-}" workdir runner
   [[ $# -gt 0 ]] && shift
   case "$cmd" in
     run)
@@ -122,8 +131,15 @@ main() {
       workdir="$GUEST_HOME/src/$(home_relative "$(pwd -P)")"
       ensure_running
       sync_project >/dev/null
-      exec orb -m "$VM" -w "$workdir" "$@"
+      runner=$(cat "$WORKSPACE_DIR/build-workspace.py")
+      exec orb -m "$VM" -w "$workdir" python3 -c "$runner" run "$@"
       ;;
+    clean)
+      ensure_running
+      runner=$(cat "$WORKSPACE_DIR/build-workspace.py")
+      guest python3 -c "$runner" clean
+      ;;
+    setup-cleanup) ensure_running; setup_cleanup ;;
     sync) ensure_running; sync_project ;;
     path)
       workdir="$GUEST_HOME/src/$(home_relative "$(project_root)")"
@@ -133,8 +149,9 @@ main() {
       ensure_running
       orb -m "$VM" -u root env RO_MOUNT="${RO_MOUNT:-}" RUST_PIN="${RUST_PIN:-}" \
         bash -s -- "$(id -un)" < "$SETUP_SCRIPT"
+      setup_cleanup
       ;;
-    *) die "usage: linux-vm {run <cmd...>|sync|path|setup}" ;;
+    *) die "usage: linux-vm {run <cmd...>|sync|path|clean|setup-cleanup|setup}" ;;
   esac
 }
 

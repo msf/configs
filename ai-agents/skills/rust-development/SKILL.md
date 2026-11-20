@@ -20,6 +20,10 @@ Then decide whether each crate is a `service` or a `library`:
 
 Classify API audience separately from crate shape: reusable library versus application-internal code. Favor flexible reusable APIs without imposing generality on application code.
 
+## Builds on persistent Linux workers
+
+Use the worker's per-job scratch for `CARGO_TARGET_DIR` and test data. On a Mac with the `linux-vm` skill, use its build wrapper rather than invoking Cargo directly in the persistent guest. Keep build, test and artifact export in one job so they can reuse the same target tree. Copy out only the requested results before teardown. Do not run `cargo clean` against another job's target or remove a shared Cargo home to reclaim build space.
+
 ## Power of 10 in Rust
 
 How the `coding` skill's adapted rules land in Rust. Each has a lint in the baseline below; the text here is what the lint can't see.
