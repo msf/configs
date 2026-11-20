@@ -8,11 +8,14 @@ STATE=${VMLAB_STATE:-$HOME/.cache/vmlab}
 GOLDEN=${VMLAB_GOLDEN:-prod}
 GC_HOURS=${VMLAB_GC_HOURS:-24}
 LAB_DISK=${VMLAB_LAB_DISK:-lab-data}
+scoped=0
 
 usage() {
   cat <<'EOF'
 usage: vmlab golden <tag> [--param KEY=VALUE]... [--force]   build golden-<tag> (stopped when done)
        vmlab golden <tag> --refresh      reinstall guest/ tools, rerun selftest, restamp (no rebuild)
+       vmlab once [new options] [--input PATH]... [--timeout DUR] -- <script> [args...]
+                                         fresh VM per run; removes clone and its new disk; keeps out/
        vmlab new <task> [--from TAG] [--disk SIZE|0] [--cpus N] [--memory GIB] [--raw-disk]
                                          clone golden-TAG into t-<task>; data disk gets the lab layout
        vmlab put <vm> <path>...          copy inputs into the VM's /lab/in (read-only in the guest)
@@ -22,8 +25,8 @@ usage: vmlab golden <tag> [--param KEY=VALUE]... [--force]   build golden-<tag> 
                                          run one script in two fresh clones and diff their /lab/out
        vmlab shell <vm>                  interactive shell (starts the VM if stopped)
        vmlab keep <vm>                   exempt a t-* VM from gc
-       vmlab rm <vm>...                  delete VMs and their data disks; keeps out/
-       vmlab gc [--hours N] [--yes]      delete t-* VMs older than N hours (default 24) and orphan disks
+       vmlab rm <vm>...                  delete VMs and their recorded disposable disks; keeps out/
+       vmlab gc [--hours N] [--yes]      preview expired managed stopped clones; --yes deletes them
        vmlab ls                          golden images, test VMs and the lab VM
        vmlab lab create|recreate [--from TAG] [--size SIZE]
                                          persistent hand-experiment VM "lab"; its data disk survives recreate
@@ -163,7 +166,7 @@ cmd_new() {
       --memory) mem=$2; shift ;;
       --raw-disk) layout=0 ;;
       -*) die "unknown option $1" ;;
-      *) task=$1 ;;
+      *) [ -z "$task" ] || die "unexpected task: $1"; task=$1 ;;
     esac
     shift
   done
@@ -182,17 +185,25 @@ cmd_new() {
 
 # clone_vm <golden> <vm> <disk-size|0> <cpus> <memory-gib> <extra mounts yq>
 clone_vm() {
-  local golden=$1 vm=$2 disk=$3 cpus=$4 mem=$5 extra=$6 d expr
+  local golden=$1 vm=$2 disk=$3 cpus=$4 mem=$5 extra=$6 d expr inventory
   d=$(vmdir "$vm")
+  [ ! -e "$d/keep" ] || die "$vm is retained"
+  mkdir -p "$d"
+  mkdir "$d/allocated" || die "allocation already recorded for $vm; inspect $d"
+  if [ "$scoped" = 1 ]; then owned+=("$vm"); fi
   mkdir -p "$d/in" "$d/out"
   expr=".mounts = [{\"location\": \"$d/in\", \"mountPoint\": \"/lab/in\", \"writable\": false},"
   expr+=" {\"location\": \"$d/out\", \"mountPoint\": \"/lab/out\", \"writable\": true}$extra]"
   if [ "$disk" != 0 ]; then
-    disks | grep -qx "$vm-data" ||
-      lc disk create "$vm-data" --size "$disk" --format raw >/dev/null
+    # Never adopt an existing disk, even one named after this task.
+    inventory=$(disks)
+    if grep -Fxq -- "$vm-data" <<< "$inventory"; then die "preserving existing disk $vm-data"; fi
+    lc disk create "$vm-data" --size "$disk" --format raw >/dev/null
+    touch "$d/allocated/disk"
     expr+=" | .additionalDisks = [{\"name\": \"$vm-data\", \"format\": false}]"
   fi
   limactl clone --tty=false "$golden" "$vm" --cpus "$cpus" --memory "$mem" --set "$expr" >/dev/null
+  touch "$d/allocated/vm"
   date +%s > "$d/created"
   echo "$golden" > "$d/golden"
   limactl start --tty=false "$vm" >/dev/null 2>&1 || die "cannot start $vm; see ~/.lima/$vm/ha.stderr.log"
@@ -224,6 +235,49 @@ cmd_run() {
   return "$rc"
 }
 
+# EXIT runs on normal return, errexit and the catchable termination signals.
+# The array is filled in the foreground, after exclusive allocation, never by
+# guessing which names a failed clone might have created.
+start_scope() {
+  scoped=1
+  owned=()
+  trap 'finish_scope "$?"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+}
+
+finish_scope() {
+  local rc=$1 vm
+  trap - EXIT
+  for vm in "${owned[@]}"; do
+    if [ -e "$(vmdir "$vm")/keep" ]; then log "keeping $vm"; continue; fi
+    remove_owned "$vm" || { log "incomplete cleanup: inspect $vm"; rc=1; }
+  done
+  exit "$rc"
+}
+
+cmd_once() {
+  local opts=() inputs=() timeout=30m task
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    case $1 in
+      --input) inputs+=("${2:?missing input}"); shift ;;
+      --timeout) timeout=${2:?missing timeout}; shift ;;
+      --from|--cpus|--disk|--memory) opts+=("$1" "${2:?missing value}"); shift ;;
+      --raw-disk) opts+=("$1") ;;
+      *) die "unknown once option $1" ;;
+    esac
+    shift
+  done
+  [[ ${1:-} == -- && -f ${2:-} ]] || die "usage: vmlab once [options] -- <script> [args...]"
+  shift
+  task=once-$(uuidgen | tr '[:upper:]' '[:lower:]')
+  start_scope
+  cmd_new "$task" "${opts[@]}" >/dev/null
+  if [ "${#inputs[@]}" -gt 0 ]; then cmd_put "t-$task" "${inputs[@]}"; fi
+  cmd_run "t-$task" --timeout "$timeout" "$@"
+}
+
 cmd_ab() {
   [ $# -ge 4 ] || die "usage: vmlab ab <task> <script> <inputs-a> <inputs-b> [--keep] [new options]"
   local task=$1 script=$2 in_a=$3 in_b=$4 keep=0 opts=() pa pb rc=0
@@ -232,11 +286,11 @@ cmd_ab() {
     case $1 in --keep) keep=1 ;; *) opts+=("$1") ;; esac
     shift
   done
-  cmd_new "$task-a" "${opts[@]}" >/dev/null & pa=$!
-  cmd_new "$task-b" "${opts[@]}" >/dev/null & pb=$!
-  wait "$pa" || rc=1
-  wait "$pb" || rc=1
-  [ "$rc" = 0 ] || die "clone failed"
+  start_scope
+  cmd_new "$task-a" "${opts[@]}" >/dev/null
+  if [ "$keep" = 1 ]; then cmd_keep "t-$task-a"; fi
+  cmd_new "$task-b" "${opts[@]}" >/dev/null
+  if [ "$keep" = 1 ]; then cmd_keep "t-$task-b"; fi
   cmd_put "t-$task-a" "$in_a"/.
   cmd_put "t-$task-b" "$in_b"/.
   cmd_run "t-$task-a" "$script" >/dev/null & pa=$!
@@ -245,7 +299,6 @@ cmd_ab() {
   wait "$pb" || { rc=1; log "side b failed"; }
   diff -ru -x 'run-*.log' "$(vmdir "t-$task-a")/out" "$(vmdir "t-$task-b")/out" || true
   log "logs: $(vmdir "t-$task-a")/out $(vmdir "t-$task-b")/out"
-  [ "$keep" = 1 ] || cmd_rm "t-$task-a" "t-$task-b"
   return "$rc"
 }
 
@@ -262,37 +315,68 @@ cmd_keep() {
   touch "$(vmdir "$vm")/keep"
 }
 
+# No disk inventory sweep: stopped or detached is not proof of ownership.
+remove_owned() {
+  local vm=$1 d
+  d=$(vmdir "$vm")
+  if [ -f "$d/allocated/vm" ]; then
+    delete_vm "$vm" || return 1
+    rm "$d/allocated/vm" || return 1
+  fi
+  if [ -f "$d/allocated/disk" ]; then
+    lc disk delete "$vm-data" >/dev/null || return 1
+    rm "$d/allocated/disk" || return 1
+  fi
+  rmdir "$d/allocated" && rm -rf "$d/in" || return 1
+  log "cleaned $vm (results kept in $d/out)"
+}
+
+delete_vm() {
+  local vm=$1
+  if [ "$(status "$vm")" != Stopped ]; then lc stop --tty=false "$vm" >/dev/null || return 1; fi
+  lc delete "$vm" >/dev/null
+}
+
 cmd_rm() {
-  local vm
+  local vm d
   for vm in "$@"; do
     vm=$(resolve "$vm")
     case $vm in t-*) ;; *) die "vmlab rm only deletes t-* VMs (got $vm)" ;; esac
-    lc delete -f "$vm" >/dev/null
-    limactl disk delete "$vm-data" >/dev/null 2>&1 || true
-    rm -rf "$(vmdir "$vm")/in"
-    log "deleted $vm (results kept in $(vmdir "$vm")/out)"
+    d=$(vmdir "$vm")
+    if [ -f "$d/allocated/vm" ]; then remove_owned "$vm"; else
+      delete_vm "$vm"
+      rm -rf "$d/in"
+      log "deleted legacy $vm; no named disks removed; results kept in $d/out"
+    fi
+    rm -f "$d/keep"
   done
 }
 
 cmd_gc() {
-  local hours=$GC_HOURS yes=0 now vm d created victims=() disk
+  local hours=$GC_HOURS yes=0 now vm d created age
   while [ $# -gt 0 ]; do
     case $1 in --hours) hours=$2; shift ;; --yes) yes=1 ;; *) die "unknown option $1" ;; esac
     shift
   done
+  [[ $hours =~ ^[0-9]{1,6}$ ]] || die 'hours must be an integer from 0 to 999999'
   now=$(date +%s)
-  for vm in $(limactl list -q | grep '^t-' || true); do
-    d=$(vmdir "$vm")
-    [ -e "$d/keep" ] && continue
-    created=$(cat "$d/created" 2>/dev/null || stat -f %m "$HOME/.lima/$vm/lima.yaml")
-    [ $((now - created)) -ge $((hours * 3600)) ] && victims+=("$vm")
+  for d in "$STATE"/vms/t-*; do
+    [ -f "$d/allocated/vm" ] && [ ! -e "$d/keep" ] && [ -f "$d/created" ] || continue
+    vm=${d##*/}
+    [ "$(status "$vm")" = Stopped ] || continue
+    read -r created < "$d/created"
+    [[ $created =~ ^[0-9]{1,12}$ ]] || die "invalid timestamp: $d/created"
+    age=$((now - 10#$created))
+    [ "$age" -ge $((10#$hours * 3600)) ] || continue
+    printf 'expired: %s\n' "$vm"
+    # No forced stops in GC. Lima rejects delete if another job restarted it.
+    if [ "$yes" = 1 ] && [ ! -e "$d/keep" ]; then
+      lc delete "$vm" >/dev/null
+      rm "$d/allocated/vm"
+      remove_owned "$vm"
+    fi
   done
-  for disk in $(disks | grep '^t-.*-data$' || true); do
-    exists "${disk%-data}" || { echo "orphan disk $disk"; [ "$yes" = 0 ] || limactl disk delete "$disk"; }
-  done
-  [ "${#victims[@]}" -gt 0 ] || { log "no t-* VMs older than ${hours}h"; return 0; }
-  printf 'expired: %s\n' "${victims[@]}"
-  if [ "$yes" = 1 ]; then cmd_rm "${victims[@]}"; else log "dry run; pass --yes to delete"; fi
+  return 0
 }
 
 cmd_ls() {
@@ -354,7 +438,8 @@ clone_lab() {
 cmd=$1
 shift
 case $cmd in
-  golden|new|put|run|ab|shell|keep|rm|gc|ls|lab) "cmd_$cmd" "$@" ;;
+  new) start_scope; cmd_new "$@"; trap - EXIT ;; # ownership passes to caller on success
+  golden|once|put|run|ab|shell|keep|rm|gc|ls|lab) "cmd_$cmd" "$@" ;;
   -h|--help|help) usage ;;
   *) usage; exit 2 ;;
 esac
