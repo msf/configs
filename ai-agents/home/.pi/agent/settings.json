@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.5.0",
+  "lastChangelogVersion": "1.6.1",
   "defaultProvider": "claude-bridge",
   "defaultModel": "claude-opus-5-5",
   "hideThinkingBlock": false,
@@ -28,7 +28,6 @@
     "imageWidthCells": 80,
     "showTerminalProgress": true
   },
-  "showCacheMissNotices": true,
   "collapseChangelog": true,
   "packages": [
     {
@@ -43,5 +42,11 @@
     "claude-bridge/claude-fable-5-1": "high",
     "openai-codex/gpt-5.6-sol": "xhigh",
     "openai-codex/gpt-6-astra": "high"
+  },
+  "notices": {
+    "cacheMisses": true,
+    "cacheWarming": true,
+    "compactionCosts": true,
+    "reasoningDrops": true
   }
 }
