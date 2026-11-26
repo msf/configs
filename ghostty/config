@@ -42,8 +42,8 @@
 # # Just for example:
 # resize-overlay-duration = 4s 200ms
 #
-font-family = JetBrains Mono
-font-size = 14
+font-family = Hack
+font-size = 12
 
 link-url = true
 

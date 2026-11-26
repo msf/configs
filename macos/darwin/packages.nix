@@ -100,8 +100,8 @@ in
   ];
 
   fonts.packages = with pkgs; [
-    dejavu_fonts # ghostty/config
-    hack-font
+    dejavu_fonts
+    hack-font # ghostty/config, kitty/kitty.conf
     jetbrains-mono
     inconsolata
     liberation_ttf # .gitconfig gui.fontui

@@ -8,7 +8,7 @@ doas
 dstat
 fancontrol
 fio
-fonts-jetbrains-mono
+fonts-hack
 fwupd
 fzf
 git-lfs

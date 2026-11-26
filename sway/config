@@ -72,7 +72,7 @@ exec systemctl start --user xdg-desktop-portal.service
 default_border pixel 2
 gaps inner 6
 smart_gaps on
-font pango:Hack Nerd Font Mono 11
+font pango:Hack 11
 
 # ayu-mirage-ish
 # class                 border  bg      text    indicator child_border
@@ -85,7 +85,7 @@ client.urgent           #f28779 #3d1f1f #cbccc6 #f28779   #f28779
 bar {
     position top
     status_command i3status-rs ~/.config/i3status-rust/config.toml
-    font pango:Hack Nerd Font Mono 11
+    font pango:Hack 12
     separator_symbol " "
     colors {
         background #1F2430

@@ -31,12 +31,12 @@ Authored by LLM.
 
 Authored by LLM.
 
-Kitty and Ghostty use JetBrains Mono at 14 pt. macOS installs it through
+Kitty and Ghostty use Hack at 12 pt. macOS installs it through
 `macos/darwin/packages.nix`. On Debian/Ubuntu, install the font before using the
 shared terminal configs:
 
 ```sh
-sudo apt install fonts-jetbrains-mono
+sudo apt install fonts-hack
 ```
 
 ### Neovim
