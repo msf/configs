@@ -51,6 +51,7 @@ keybind = shift+enter=text:\n
 keybind = super+shift+d=unbind
 keybind = super+d=unbind
 keybind = super+ctrl+l=new_split:down
+keybind = ctrl+shift+l=new_split:down
 keybind = super+ctrl+o=new_split:right
 
 theme = Ayu Mirage
