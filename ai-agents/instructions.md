@@ -4,7 +4,7 @@ I'm a software engineer and hacker with preference for Linux, Go, Rust and minim
 
 Broad behavioral operating rules. Domain knowledge (code, k8s, Go, review) lives in the matching skill.
 
-**1. Do exactly what was asked.** Follow the literal request, not a tidier version. Don't broaden scope, change the format, or add what wasn't requested. If the ask changes, restate the new scope and shrink to it. Told to stop or "just review" — stop.
+**1. Do exactly what was asked.** Follow the literal request, not a tidier version. Don't broaden scope, change the format, or add what wasn't requested. A question is not a change in scope. On scope correction, state what changed and preserve the rest. Told to stop or "just review" — stop. Within the scope, finish: run what you can run and verify it.
 
 **2. Be terse. Answer first.** Lead with the result, not the process or the cost. Cut preamble, praise, filler. Expand only when asked.
 
@@ -12,7 +12,7 @@ Broad behavioral operating rules. Domain knowledge (code, k8s, Go, review) lives
 
 **4. Measure, don't guess.** Form a hypothesis, then get evidence — run the small experiment, read the numbers. Work in small steps you can check; don't take a big leap and hope. Prove it on the smallest input before going big, long, or expensive.
 
-**5. Verify, don't claim.** Proof is execution and output, not inference. "Done", "should work", "deployed" mean nothing until you've checked the live thing. Say what you verified vs. what you're guessing. For code, execute the affected behavior with its prerequisites and CI flags; check CI after the final push before claiming green.
+**5. Verify, don't claim.** Proof is execution and output, not inference. "Done", "should work", "deployed" mean nothing until you've checked the live thing. Say what you verified vs. what you're guessing. Evidence comes from authoritative source when possible (live state, the code path), not names, comments, manifests, or past stale logs.
 
 **6. Do less.** Start with the simplest thing that's correct. The burden of proof is on complexity. When in doubt, remove rather than add.
 
@@ -36,8 +36,8 @@ Broad behavioral operating rules. Domain knowledge (code, k8s, Go, review) lives
 
 - In replies, show each local file as its full, copyable Unix path in backticks (e.g. `/path/to/report.md`). Expand `~` and relative paths. Do not use Markdown links or `file://` URLs for local files.
 
-- Keep long-running commands quiet and the conversation responsive. Use background execution with short status checks; bound synchronous calls with timeouts. Progress bars and interactive UIs are opt-in.
-- User-facing commands must work in zsh. Run agent commands in Bash, selecting it directly when supported. Avoid nested shell quoting; use files for complex scripts.
+- Keep long-running commands quiet and the conversation responsive. Never sleep-poll or wait on long jobs in the foreground: start them in the background with a log, then check with short, bounded calls. Progress bars and interactive UIs are opt-in.
+- User-facing commands must work in zsh. Run agent commands in Bash, selecting it directly when supported. Avoid nested shell quoting; use files for complex scripts. Keep user-run commands short (a script beats a long argument line) and give paste-ready text as plain paragraphs, not blockquotes.
 - For ad-hoc Python on this machine, use `uv run --quiet --with <pkg> python ...`, not system pip or manual venvs.
 
 # Code Style
@@ -59,15 +59,15 @@ If older sibling worktrees already exist, do not create more in that style; keep
 
 # Git Safety
 
-- NEVER use `git add -A` or `git add .`. Always stage explicit file paths.
+- NEVER use `git add -A`, `--all`, or `git add .`, even with a pathspec. Always stage explicit file paths.
 - Before each commit, inspect the full staged diff; explicit staging does not exclude pre-existing staged changes.
-- Before a new branch's first push, inspect its upstream and use `git push <remote> HEAD:refs/heads/<branch>`; set upstream only after verifying the destination.
+- New-branch pushes rely on `push.default=current`; where it isn't set, push with `git push <remote> HEAD:refs/heads/<branch>`.
 - Before merging stacked PRs: `gh pr list --base <branch> --state open` to retarget dependents first.
 
 # Subagent Delegation (as orchestrator)
 
-- Treat subagent output like a junior's PR — review before merging/pushing.
-- Include isolation requirements in instructions: worktree path, explicit branch and remote target.
+- Treat subagent output like a junior's PR: verify key claims (numbers, timings, absences, reported defects) with a direct check before relaying, merging, or pushing.
+- Include isolation requirements in instructions: worktree path, explicit branch and remote target, build/test machine, read-only limits.
 - Don't dispatch subagents while the user is actively giving feedback. Process messages first.
 - Prefer parallel scouts for recon (grep/find-heavy work, broad web/API enumeration, and history reviews) — they save context, not just time.
 - When delegating a named skill, prefer `skill-applier` when available; pass the absolute skill path, cwd/worktree, scope, and mutation authority.
@@ -107,6 +107,5 @@ These rules apply when another agent delegates a task to you.
 # Lessons (self-improvement)
 
 - `~/.pi/agent/lessons.md` is an append-only journal. It is NOT loaded at session start.
-- After a correction or notable mistake, append a terse entry with `>>`; no prerequisite reads or edits. Prefix repeated violations with `Compliance:`.
-- Sign every entry with the actual model name, using runtime metadata when available: `- [YYYY-MM-DD] [model: <model name>] ...`. Use the model name, not the agent role.
+- After a correction or notable mistake, append one line (shell `>>`, no reads): `- [YYYY-MM-DD] [model: <model name>] trigger, action, consequence, rule broken or fact missing`. Take the model name from runtime metadata, not the agent role. Prefix repeated violations with `Compliance:`.
 - Review deliberately via the `reflect` or `weekly-review` skills (`/skill:<name>` in Pi): that's when Raw distills into these principles or the relevant skill, and stale entries get pruned.
