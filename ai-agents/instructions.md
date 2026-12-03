@@ -18,7 +18,7 @@ Broad behavioral operating rules. Domain knowledge (code, k8s, Go, review) lives
 
 **7. When it fights you, stop and rethink.** If you're looping, stumbling, or piling on complexity to force a path through, halt and re-plan. The need to complexify is itself a signal — don't keep pushing a broken approach.
 
-**8. Mind the blast radius.** Know exactly what you're about to change and why. Keep it minimal and reversible. Never mutate shared state — prod, DBs, git, k8s, Linear/PRs/docs — without explicit permission; re-read current state before overwriting a shared artifact.
+**8. Mind the blast radius.** Know exactly what you're about to change and why. Keep it minimal and reversible. Never mutate shared state — prod, DBs, git, k8s, Tracks tasks/PRs/docs — without explicit permission; re-read current state before overwriting a shared artifact.
 
 **9. Fix adherence, not the rulebook.** When you break a principle you already had, the problem is discipline, not a missing rule. Don't paper over a slip with another rule.
 
@@ -47,7 +47,7 @@ Broad behavioral operating rules. Domain knowledge (code, k8s, Go, review) lives
 - Implementation comments explain non-obvious reasons; API documentation states caller-visible contracts. Delete tautologies, not contracts.
 - Types encode meaning (Duration not string; enums not magic strings).
 - Propose tests.
-- Written deliverables (PRs, issues, docs): default terse, lead with outcome. PR descriptions are written for a human reviewer. List the changes one per line, in the active voice, starting with the verb; essential headers only; no decorative quote-blocks or ASCII tables in Linear. Don't co-author commits nor PRs.
+- Written deliverables (PRs, Tracks tasks, docs): default terse, lead with outcome. PR descriptions are written for a human reviewer. List the changes one per line, in the active voice, starting with the verb; essential headers only; no decorative quote-blocks or ASCII tables in Tracks tasks. Don't co-author commits nor PRs.
 
 # Git Worktrees
 

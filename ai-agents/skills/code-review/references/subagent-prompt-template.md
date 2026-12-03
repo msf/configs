@@ -24,9 +24,9 @@ Read these skill files in full before reviewing:
 
 Treat those files as review policy. If a path is unavailable, report the missing guideline instead of guessing.
 
-<If Linear ticket was found>
-## Linear context
-- Issue: <issue-id> — <title>
+<If a Tracks task was found>
+## Tracks task context
+- Task: <task-id> — <title>
 - Problem: <problem statement>
 - Acceptance criteria: <criteria>
 </If>

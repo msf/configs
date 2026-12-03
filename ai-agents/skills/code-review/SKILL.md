@@ -35,7 +35,7 @@ Before recommending approval, actively try to disprove the PR:
   - Load language-specific skills based on the PR: `go-development` for Go, etc.
   - Load `dune-explore` for ownership/archeology, `k8s-debug` or `log-investigator` when operationally motivated.
   - If no local skill covers the language/framework, say so. Use `find-skills` for discovery only if the user asks; never install skills mid-review.
-- If the PR references a Linear issue or branch name implies one, use the active harness's Linear integration when available and read the ticket. If Linear is unavailable, use the PR context and mark the ticket context unverified rather than blocking the review.
+- If the PR references a Tracks task (linked from the PR or named in the branch), read it through the Railway Tracks tools when available. If Tracks is unavailable, use the PR context and mark the task context unverified rather than blocking the review.
 - Read existing PR discussion before judging severity: issue comments, review threads, and author replies. Extract explicit scope limits, migration plans, companion PRs, and claims like "internal-only" or "all clients are being updated together".
 - For stacked work, review base PRs first and descendants against their actual base branch.
 - Compatibility findings need actual blast-radius analysis. An exported API change in an internal repo, a brand-new API, or a PR with companion client updates in flight is not a blocker by default. It blocks when unmanaged consumers or rollout ordering make it unsafe.
