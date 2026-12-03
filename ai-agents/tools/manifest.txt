@@ -136,3 +136,4 @@ pmirror .config/systemd/user/wiki-sync.service @fw13
 pmirror .config/systemd/user/wiki-sync.timer @fw13
 pmirror .local/lib/wiki-sync/wiki_sync.py @fw13
 pmirror .local/lib/wiki-sync/config.json @fw13
+pskill  tracks-tasks

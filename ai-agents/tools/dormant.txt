@@ -5,3 +5,5 @@ fw13    my-daily-wrap
 liskov  mail
 liskov  grafana-metrics
 fw13    my-prod-debug
+liskov  linear-issues
+liskov  linear-update
