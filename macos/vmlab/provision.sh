@@ -29,6 +29,7 @@ EOF
 
 flavor="$PARAM_KFLAVOR"
 ktarget=""
+kernel_deps=()
 case "$PARAM_KERNEL" in
   stock)
     kpkgs=("linux-image-$flavor" "linux-headers-$flavor") ;;
@@ -38,7 +39,10 @@ case "$PARAM_KERNEL" in
     IFS=/ read -r _ snap abi <<<"$PARAM_KERNEL"
     echo "deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://snapshot.debian.org/archive/debian/$snap trixie-backports main" \
       > /etc/apt/sources.list.d/kernel-snapshot.list
-    kpkgs=("linux-image-$abi-$flavor" "linux-headers-$abi-$flavor")
+    # -t: newer backports kernels pre-depend on a backports linux-base.
+    kpkgs=(-t trixie-backports "linux-image-$abi-$flavor" "linux-headers-$abi-$flavor")
+    # Its headers bring backports' libelf; perf's libdebuginfod must match it.
+    kernel_deps=(libdebuginfod1t64/trixie-backports)
     ktarget="$abi-$flavor" ;;
   *)
     echo "unknown KERNEL=$PARAM_KERNEL" >&2; exit 1 ;;
@@ -55,7 +59,7 @@ apt_get install --no-install-recommends \
   linux-perf bpftrace bpftool trace-cmd blktrace strace ltrace gdb \
   numactl sysstat iproute2 iputils-ping tcpdump ethtool lsof psmisc \
   htop iotop iftop nvme-cli smartmontools ncdu pigz bind9-dnsutils netcat-openbsd \
-  wireguard-tools apache2-utils wget
+  wireguard-tools apache2-utils wget "${kernel_deps[@]}"
 
 # The kernel the image must boot: the snapshot ABI, else the newest installed.
 # Older kernels are purged after the first reboot (vmlab golden), so grub's
