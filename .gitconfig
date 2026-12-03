@@ -14,15 +14,16 @@
     poh = push origin HEAD --force-with-lease
     rbc = rebase --continue
     mgt = mergetool
-    rom = !git fetch && git rebase origin/master
-    rim = !git fetch && git rebase -i origin/master
+    rom = !git fetch && git rebase origin/HEAD
+    rim = !git fetch && git rebase -i origin/HEAD
     recent = for-each-ref --sort=-committerdate refs/heads/ --count=25 --format='%(color:red)%(objectname:short)%(color:reset) %(HEAD) %(color:yellow)%(refname:short)%(color:reset) (%(color:green)%(committerdate:relative)%(color:reset)) %(contents:subject)'
 
 [branch]
     autosetuprebase = always
 
 [merge]
-    ff = no
+    ff = only
+    conflictStyle = zdiff3
     tool = nvimdiff
 
 [mergetool "nvimdiff"]
@@ -31,23 +32,27 @@
 [pull]
     rebase = true
 
+[rebase]
+    updateRefs = true
+
 [core]
     pager = delta
     excludesfile = ~/.gitignore
+    # Git runs this through /bin/sh (dash, ash, bash...), not the login shell.
+    # A terminal gets $VISUAL/$EDITOR/vi; non-interactive callers (agents, CI,
+    # ssh without -t) keep git's prepared message instead of hanging.
+    editor = "f() { if [ -t 0 ] && [ -t 1 ]; then exec ${VISUAL:-${EDITOR:-vi}} \"$@\"; fi; }; f"
+
+[sequence]
+    editor = "f() { if [ -t 0 ] && [ -t 1 ]; then exec ${VISUAL:-${EDITOR:-vi}} \"$@\"; fi; }; f"
 
 [delta]
     navigate = true
     line-numbers = true
     side-by-side = false
 
-[color]
-    diff = auto
-    status = true
-    diff-tree = true
-    branch = auto
-
 [diff]
-    tool = nvim -d
+    tool = nvimdiff
 
 [difftool "vimdiff"]
     cmd = nvim -d $LOCAL $REMOTE
@@ -59,14 +64,13 @@
     fontui = -family \"Liberation Sans\" -size 12 -weight bold -slant roman -underline 0 -overstrike 0
 
 [push]
-    default = tracking
+    default = current
     autoSetupRemote = true
+    useForceIfIncludes = true
 
-[branch]
-    autosetuprebase = always
+[fetch]
+    prune = true
 
-[pull]
-    rebase = true
 [credential]
     helper = cache
 [filter "lfs"]
