@@ -59,6 +59,7 @@ alias ipy='ipython3'
 alias dstat='dstat -c -r -d -n -m -s -y --nocolor'
 alias vvac='python3 -m venv env && source env/bin/activate && pip install --upgrade pip'
 alias vac='source env/bin/activate'
+alias dool='dool -cdnmy'
 alias gti=git
 alias tmux='tmux -2'
 alias k=kubectl
