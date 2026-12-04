@@ -13,7 +13,7 @@
       "models": [
         {
           "id": "qwen38-27b",
-          "name": "Qwen3.8 27B UD-Q4_K_XL + MTP (reasoning)",
+          "name": "Qwen3.8 27B IQ4_R L-v4 (radiance)",
           "reasoning": true,
           "input": ["text", "image"],
           "contextWindow": 131072,

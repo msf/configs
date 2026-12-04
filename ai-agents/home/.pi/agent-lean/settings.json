@@ -2,7 +2,7 @@
   "lastChangelogVersion": "1.8.0",
   "defaultProvider": "local",
   "defaultModel": "qwen38-27b",
-  "defaultThinkingLevel": "high",
+  "defaultThinkingLevel": "xhigh",
   "hideThinkingBlock": false,
   "quietStartup": true,
   "treeFilterMode": "all",
