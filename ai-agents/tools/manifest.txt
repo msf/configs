@@ -131,3 +131,4 @@ pskill  rail-pr
 pmirror bin/rail-pr
 skill   gcp-machines
 pskill  my-prod-debug
+repo    .pi/agent/extensions/throughput.ts  ai-agents/tools/extensions/throughput.ts
