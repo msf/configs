@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "0.99.1",
+  "lastChangelogVersion": "1.8.0",
   "defaultProvider": "local",
   "defaultModel": "qwen38-27b",
   "defaultThinkingLevel": "high",
@@ -30,10 +30,7 @@
   },
   "enabledModels": [
     "local/qwen38-27b",
-    "local/qwen36-moe",
-    "local/qwen36-moe-nothink",
-    "local/gemma4-26b-qat-mtp",
-    "local/gemma4-26b-qat-mtp-nothink"
+    "local/qwen4-moe"
   ],
   "skills": [
     "~/.pi/agent/skills"

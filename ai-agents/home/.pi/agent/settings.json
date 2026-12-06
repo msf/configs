@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.6.1",
+  "lastChangelogVersion": "1.8.0",
   "defaultProvider": "claude-bridge",
   "defaultModel": "claude-opus-5-5",
   "hideThinkingBlock": false,
@@ -16,6 +16,7 @@
     "openai-codex/gpt-6.1-sol",
     "claude-bridge/claude-sonnet-5-5",
     "local/qwen38-27b",
+    "local/qwen4-moe",
     "openai-codex/gpt-6.1-terra",
     "openai-codex/gpt-6-luna"
   ],
@@ -31,8 +32,10 @@
   "collapseChangelog": true,
   "packages": [
     {
-      "source": "npm:@narumitw/pi-goal@0.54.4",
-      "extensions": []
+      "source": "npm:@narumitw/pi-goal",
+      "extensions": [
+        "+dist/index.ts"
+      ]
     },
     "npm:pi-claude-bridge",
     "npm:pi-subagent-manager"
@@ -48,5 +51,8 @@
     "cacheWarming": true,
     "compactionCosts": true,
     "reasoningDrops": true
+  },
+  "extensionChangelogVersions": {
+    "{\"source\":\"npm:@narumitw/pi-goal\",\"scope\":\"user\"}": "0.55.12"
   }
 }
