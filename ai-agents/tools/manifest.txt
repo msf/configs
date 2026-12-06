@@ -132,3 +132,7 @@ pmirror bin/rail-pr
 skill   gcp-machines
 pskill  my-prod-debug
 repo    .pi/agent/extensions/throughput.ts  ai-agents/tools/extensions/throughput.ts
+pmirror .config/systemd/user/wiki-sync.service @fw13
+pmirror .config/systemd/user/wiki-sync.timer @fw13
+pmirror .local/lib/wiki-sync/wiki_sync.py @fw13
+pmirror .local/lib/wiki-sync/config.json @fw13
