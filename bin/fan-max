@@ -1,4 +1,4 @@
 #!/bin/bash -ex
 
-bash ~/bin/cpu-max
+~/bin/cpu-fixed on
 echo "level full-speed" |sudo tee  /proc/acpi/ibm/fan

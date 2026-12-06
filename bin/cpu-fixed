@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Pin every CPU at its nominal clock for benchmarking, and measure that it holds.
+#
+#   cpu-fixed on            fix all CPUs at nominal, then verify
+#   cpu-fixed off           restore boost and the full frequency range
+#   cpu-fixed verify [cpu…] measure the clock under load (default: all CPUs)
+#
+# Why not just "boost off": on the Framework 13 (Ryzen AI 9 HX 370, active
+# amd-pstate) the performance governor (EPP 0) kept boosting to 4.4-4.8 GHz
+# while CPPC max_perf read nominal (76). The powersave governor with EPP
+# balance_performance held the cap (measured 2026-11-28). So `on` uses that
+# combination and trusts only a measurement, not sysfs.
+set -euo pipefail
+shopt -s inherit_errexit
+
+readonly sysfs=/sys/devices/system/cpu
+readonly epp=balance_performance
+readonly probe_seconds=1
+# perf cycles/task-clock matched wall-clock timing of a 1-cycle add chain within 1%.
+readonly tolerance_pct=3
+
+fail() { printf 'cpu-fixed: %s\n' "$*" >&2; exit 1; }
+
+write_sysfs() { printf '%s\n' "$2" | sudo tee "$1" >/dev/null; }
+
+require_all_online() {
+    local online present
+    read -r online < "$sysfs/online"
+    read -r present < "$sysfs/present"
+    [[ $online == "$present" ]] || fail "CPUs $online of $present online; leave eco mode first"
+}
+
+nominal_khz() {
+    local mhz
+    read -r mhz < "$sysfs/cpu$1/acpi_cppc/nominal_freq"
+    printf '%s\n' $(( mhz * 1000 ))
+}
+
+fixed_on() {
+    local driver policy khz
+    read -r driver < "$sysfs/amd_pstate/status"
+    [[ $driver == active ]] || fail "expected active amd-pstate, found $driver"
+    require_all_online
+    sudo cpupower frequency-set -g powersave >/dev/null
+    write_sysfs "$sysfs/cpufreq/boost" 0
+    for policy in "$sysfs"/cpufreq/policy*; do
+        khz=$(nominal_khz "${policy##*policy}")
+        write_sysfs "$policy/energy_performance_preference" "$epp"
+        write_sysfs "$policy/scaling_max_freq" "$khz"
+        write_sysfs "$policy/scaling_min_freq" "$khz"
+    done
+    verify_clock
+}
+
+fixed_off() {
+    local policy max min
+    write_sysfs "$sysfs/cpufreq/boost" 1
+    # Boost raises cpuinfo_max_freq, but the user limits written by `on` stay until replaced.
+    for policy in "$sysfs"/cpufreq/policy*; do
+        read -r max < "$policy/cpuinfo_max_freq"
+        read -r min < "$policy/cpuinfo_min_freq"
+        write_sysfs "$policy/scaling_max_freq" "$max"
+        write_sysfs "$policy/scaling_min_freq" "$min"
+    done
+    printf 'boost on, full range restored; governor and EPP unchanged (see fw13-power)\n'
+}
+
+# Spins one busy loop per CPU, all at once, and compares cycles per task-clock with nominal.
+verify_clock() {
+    local cpus=("$@") cpu cycles msec mhz nominal_mhz failed=0
+    if (( ${#cpus[@]} == 0 )); then
+        require_all_online
+        mapfile -t cpus < <(seq 0 $(( $(nproc --all) - 1 )))
+    fi
+    # Global, so the EXIT trap can still see it.
+    work=$(mktemp -d)
+    trap 'rm -rf -- "$work"' EXIT
+    for cpu in "${cpus[@]}"; do
+        [[ $cpu =~ ^[0-9]+$ && -d $sysfs/cpu$cpu ]] || fail "no such CPU: $cpu"
+        # C locale: perf otherwise prints decimal commas, which collide with -x, fields.
+        LC_ALL=C perf stat -x, -e cycles,task-clock -o "$work/$cpu" -- \
+            taskset -c "$cpu" timeout "$probe_seconds" sh -c 'while :; do :; done' &
+    done
+    # Each probe exits 124 by design (timeout); the output files carry the result.
+    wait
+    printf '%4s %9s %9s\n' cpu measured nominal
+    for cpu in "${cpus[@]}"; do
+        cycles=$(awk -F, '$3 == "cycles" {print $1}' "$work/$cpu")
+        msec=$(awk -F, '$3 == "task-clock" {print $1}' "$work/$cpu")
+        [[ $cycles =~ ^[0-9]+$ && -n $msec ]] || fail "perf could not count CPU $cpu: $(cat "$work/$cpu")"
+        mhz=$(awk -v c="$cycles" -v ms="$msec" 'BEGIN {printf "%.0f", c / (ms * 1000)}')
+        nominal_mhz=$(( $(nominal_khz "$cpu") / 1000 ))
+        printf '%4s %5s MHz %5s MHz' "$cpu" "$mhz" "$nominal_mhz"
+        if (( mhz * 100 > nominal_mhz * (100 + tolerance_pct) || mhz * 100 < nominal_mhz * (100 - tolerance_pct) )); then
+            printf '  NOT FIXED'
+            failed=1
+        fi
+        printf '\n'
+    done
+    (( failed == 0 )) || fail "clock is not fixed at nominal (tolerance ${tolerance_pct}%)"
+}
+
+case "${1:-}" in
+    on) (( $# == 1 )) || fail 'Usage: cpu-fixed on|off|verify [cpu…]'; fixed_on ;;
+    off) (( $# == 1 )) || fail 'Usage: cpu-fixed on|off|verify [cpu…]'; fixed_off ;;
+    verify) shift; verify_clock "$@" ;;
+    *) fail 'Usage: cpu-fixed on|off|verify [cpu…]' ;;
+esac
