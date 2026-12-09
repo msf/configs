@@ -28,15 +28,16 @@
 
     casks = [
       "1password"
-      "1password-cli"
       "discord"
-      "gcloud-cli"
       "ghostty"
       "gimp"
       "iina"
       "kitty"
       "localsend"
       "obsidian"
+      # Docker runtime and the `dev` Linux machine. Updates itself (Sparkle);
+      # brew's recorded version lags, which is expected for auto_updates casks.
+      "orbstack"
       "rectangle"
       "slack"
       "spotify"
