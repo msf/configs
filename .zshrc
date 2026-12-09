@@ -159,19 +159,19 @@ if [[ -s $NVM_DIR/nvm.sh ]]; then
   unset node_version
 fi
 
-# >>> railway initialize >>>
-[[ -r "$HOME/.railway/env" ]] && source "$HOME/.railway/env"
-# <<< railway initialize <<<
-eval "$(/usr/bin/env PATH_HELPER_ROOT="$HOME/.raildev" /usr/libexec/path_helper -s)"
+if [[ -d "$HOME/.raildev" ]]; then
+  path=("$HOME/.raildev" "$HOME/.local/bin" $path)
+fi
 
 # raildev shell completion
 [[ -r "$HOME/.raildev/completions/_raildev" ]] && { fpath=("$HOME/.raildev/completions" $fpath); autoload -Uz compinit; (( $+functions[compdef] )) || compinit -i; autoload -Uz _raildev; compdef _raildev raildev; }
-
-# Activate mise once using the configured PATH.
-(( $+commands[mise] )) && eval "$(mise activate zsh)"
 
 # Chain the previous Bash startup file when the local raildev hook is installed.
 if [[ -r "$HOME/.config/mise/raildev.bash" && "${BASH_ENV:-}" != "$HOME/.config/mise/raildev.bash" ]]; then
   export RAILDEV_ORIGINAL_BASH_ENV="${BASH_ENV:-}"
   export BASH_ENV="$HOME/.config/mise/raildev.bash"
+fi
+# added by https://mise.run/zsh (recognized by the toolchain installer)
+if (( $+commands[mise] )); then
+  eval "$(mise activate zsh)"
 fi
