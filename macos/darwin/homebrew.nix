@@ -28,6 +28,9 @@
 
     casks = [
       "1password"
+      # Antigravity CLI (`agy`). The cask disables its self-updater and
+      # onActivation.upgrade is false, so run `brew upgrade --cask antigravity-cli`.
+      "antigravity-cli"
       "discord"
       "ghostty"
       "gimp"
