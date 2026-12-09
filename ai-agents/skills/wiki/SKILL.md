@@ -21,6 +21,8 @@ Search before creating; prefer an existing page. Re-read immediately before a na
 
 Use the existing directory layout. Concepts explain current understanding; dated experiments preserve setup, results, limitations, and sources; TODO pages preserve current state, blockers, and the next concrete step. Keep pages answer-first and split only when a topic becomes unwieldy. Use explicit relative Markdown links, including the correct relative directory. Read the wiki README only when its page format is needed.
 
+Asks between agents and machines follow the `agent-asks` skill.
+
 Cite source paths/IDs and dates. Distinguish measured, inferred, proposed, and unverified. Never promote a proposal to an adopted decision or a plan to completed work. Keep synthetic tests out of the real wiki. Link to code, skills, and AGENTS.md instead of creating competing operational instructions.
 
 ## Boundaries
