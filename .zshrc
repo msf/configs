@@ -115,7 +115,11 @@ path=(
   $path
 )
 
-if (( $+commands[keychain] )); then
+# fw13: TPM-sealed key served by the ssh-tpm-agent systemd user socket.
+# Other hosts (e.g. macOS) keep keychain + passphrase-protected ed25519.
+if [[ -S $XDG_RUNTIME_DIR/ssh-tpm-agent.sock ]]; then
+  export SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/ssh-tpm-agent.sock
+elif (( $+commands[keychain] )); then
   keychain -q $HOME/.ssh/id_ed25519
   keychain_file=$HOME/.keychain/${HOST}-sh
   [[ -r $keychain_file ]] && source $keychain_file
