@@ -1,5 +1,5 @@
 {
-  "lastChangelogVersion": "1.8.0",
+  "lastChangelogVersion": "1.9.1",
   "defaultProvider": "claude-bridge",
   "defaultModel": "claude-opus-5-5",
   "hideThinkingBlock": false,
@@ -53,6 +53,7 @@
     "reasoningDrops": true
   },
   "extensionChangelogVersions": {
-    "{\"source\":\"npm:@narumitw/pi-goal\",\"scope\":\"user\"}": "0.55.12"
-  }
+    "{\"source\":\"npm:@narumitw/pi-goal\",\"scope\":\"user\"}": "0.55.13"
+  },
+  "radiusIntroShown": true
 }
