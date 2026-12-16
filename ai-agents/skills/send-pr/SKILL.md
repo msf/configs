@@ -1,12 +1,17 @@
 ---
 name: send-pr
-description: Prepare cohesive pull requests with small, well-explained commits; push, create, and monitor them until checks are green and merge state is clean.
+description: Prepare standalone or stacked pull requests with small, well-explained commits; push, create, and monitor them until checks are green and merge state is clean.
 ---
 
 ## What I do
-- Send a pull request for the current branch with a CI-green and mergeable guarantee.
-- Rebase on `origin/main`, run formatters/tests, push safely, create/update PR, and monitor checks.
-- Iterate on failures and valid review feedback until PR checks pass and `mergeStateStatus` is `CLEAN`.
+Send the requested PRs, run local checks, push safely, and monitor CI and review feedback. Sending does not authorize a merge.
+
+## Stacked PRs
+
+- Use a stack when requested or when dependent changes have distinct review or rollout boundaries. Preserve an existing stack. For A → B → C, open A against the intended integration branch, B against A's branch, and C against B's. Push and open bottom-up without waiting for each parent to merge. Use `gh pr create --base <base> --head <branch>` and verify the live branch pairs.
+- Apply the workflow to each PR against its immediate base. Review only its own commits and diff, link its dependencies, and monitor all heads in parallel. Branch dependencies alone do not prove GitHub registered a native stack. When native stacking is intended, check existing membership first and [register the PRs bottom-up](https://docs.github.com/en/rest/pulls/stacks) if needed.
+- Before a separately requested merge, list dependents with `gh pr list --base <branch> --state open`. A native stack merge includes the selected PR and all open PRs below it. Confirm the whole scope is requested. For ordinary branch chains, land bottom-up and ensure children retarget to the intended base before deleting their parent branch.
+- After a parent changes or lands, fetch and inspect the new bases, heads and diffs first. If restacking is needed, replay only each child's commits onto its new base, bottom-up (`git rebase --onto <new-base> <old-parent-tip> <child>`). Never replay a squash-merged parent. Recheck affected PRs.
 
 ## Commit review gate
 
@@ -78,16 +83,14 @@ Load the `coding` skill's change-sequencing and commit-message rules. Target at 
 5. Monitor CI and feedback loop
    - Poll `gh pr checks <number>` every 30-60s until checks complete.
    - On failed checks, inspect logs (`gh run view <run-id> --log-failed`), fix, commit, push, and resume monitoring.
-   - If branch becomes out-of-date (`mergeStateStatus` not `CLEAN`), rebase/regenerate/push and continue.
+   - Diagnose non-`CLEAN` states. Pending checks, review requirements and stack dependencies are not evidence of drift. Rebase only when needed against the actual base, then regenerate, test and push affected branches.
    - Review PR comments (human and bots); apply valid suggestions, explain rejected ones briefly, and report uncertain ones.
    - After the commit addressing a review comment is pushed, re-read the remote diff, reply when useful, and resolve that review thread. Never resolve a thread before its fix is upstream, or when the concern remains open or was declined.
 
 6. Done
-   - Finish only when all checks are green, every addressed review thread is resolved, and `mergeStateStatus` is `CLEAN`.
-   - Final check if branch is outdated and needs rebase from origin/main again.
-   - Output the PR URL.
+   - Recheck each live base and head. Report each PR URL in dependency order, its CI and merge state, and any blocker. Claim merge readiness only for green checks, resolved addressed threads and a `CLEAN` merge state.
 
 ## Safety rules
 - Never force push to `main`/`master`.
 - Never bypass pre-commit hooks.
-- Keep iterating until green and mergeable.
+- Fix actionable failures. Report external blockers rather than looping or bypassing them.
