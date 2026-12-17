@@ -33,4 +33,24 @@ Chart real numbers. If you use sample data, label it as sample data in the title
 
 Vertical histograms take many rows for little information; use `hbar` instead.
 
-**Image charts** are for dense series, CDFs and percentiles (mark p99.9), log axes, or values the reader must measure. Use matplotlib with `plt.style.use("dark_background")`, save a PNG with `uv run --quiet --with matplotlib python chart.py`, which takes about 2 s, then show it as described above.
+**Image charts** are for dense series, CDFs and percentiles (mark p99.9), log axes, or values the reader must measure. Copy `assets/chartstyle.py` next to the temporary plotting script. Call `chartstyle.use()` before creating axes for a dark PNG, or `chartstyle.use("light")` for white. Keep the theme’s high-contrast text for ticks, labels and legends. Use one color when all bars belong to one series.
+
+Give each system one of the seven GNOME-inspired colors. Keep the mapping across panels, even when sorting or filtering. For two versions of five systems, use five colors, not ten:
+
+```python
+import matplotlib.pyplot as plt
+import chartstyle
+
+pairs = chartstyle.use()
+fig, ax = plt.subplots()
+for i, (name, current, previous) in enumerate(systems):
+    primary, faded = pairs[i]
+    ax.plot(x, current, color=primary, label=name)
+    ax.plot(x, previous, color=faded, linestyle="--")
+ax.legend(title="Current: solid   Previous: dashed")
+fig.savefig("chart.png", bbox_inches="tight")
+```
+
+Label the systems at the line ends or in a legend. Explain solid vs dashed once. For paired bars, use the same pairs side by side and hatch the second bar. Split more than seven systems into panels rather than cycling back to blue. For heatmaps, use a sequential scale instead.
+
+Run `uv run --quiet --with matplotlib python chart.py`, then show the PNG as described above. Save each revision under a new filename so the reader can compare versions.
