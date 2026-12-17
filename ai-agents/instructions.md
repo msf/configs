@@ -43,6 +43,7 @@ Broad behavioral operating rules. Domain knowledge (code, k8s, Go, review) lives
 # Code Style
 
 - Before writing or reviewing code, load `coding` and applicable language skills, including when transitioning from investigation.
+- Before pushing or opening a PR with code changes, run the repo's full CI-parity build/lint/test gate on the required target OS and pass a pre-push adversarial `code-review` against `coding` and the language skill (unless the user explicitly waives it).
 - Self-documenting: clear names for types, fields, variables, functions.
 - Implementation comments explain non-obvious reasons; API documentation states caller-visible contracts. Delete tautologies, not contracts.
 - Types encode meaning (Duration not string; enums not magic strings).

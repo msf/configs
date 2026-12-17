@@ -31,18 +31,24 @@ Load the `coding` skill's change-sequencing and commit-message rules. Target at 
    - Verify no unintended drift in protected paths (for example `k8s/prod/`).
    - Apply the commit review gate before mutating remote state.
 
-2. Format and test
-   - Run the repo formatter or linter (make lint, cargo fmt, `./gradlew spotlessApply`, etc) )
-   - Run the repo tests, if tests fail, fix and re-run.
-   - If formatting/tests change files, commit those fixes.
-   - If there are no documented format/lint/test commands, report the verification gap; do not add scaffolding just for this PR.
+2. Build, lint, and test gate
+   - Discover the repo's **actual CI gate** before running checks: inspect CI workflow/pipeline configs, then `Makefile`/`justfile`/check scripts, then the applicable language skill's mandatory floor (e.g., `rust-development`, `go-development`).
+   - Run the full CI-equivalent format, lint, doc, and test checks **after the final edit, format, or rebase**, on the **required target OS** (on macOS, run Linux-targeted or `#[cfg(target_os = "linux")]` crates on Linux via `linux-vm`). Do not substitute a weaker subset (such as format-only or single-feature checks).
+   - If formatting or fixes change files, commit those fixes and re-run the full gate on the final `HEAD`.
+   - Never push with failing checks or silently skipped gates. If a required check cannot run locally (missing hardware or remote-only dependency) or no documented check exists, stop and report the exact verification gap explicitly before pushing; do not add scaffolding just for this PR.
 
-3. Push
+3. Adversarial code review & style gate (mandatory by default)
+   - Before pushing any new or substantively revised code to a PR, run the `code-review` skill in **pre-push local branch mode** against `coding` and the applicable language skill(s) (using an isolated, fresh-context adversarial reviewer when available).
+   - Verify complete modified functions conform to `coding` and the language skill, not just automated linter output.
+   - Skip this gate **only** when the user explicitly allows skipping it, or for trivial docs/comment/config-only edits with no behavioral code changes.
+   - Fix all blockers and high-confidence style/correctness defects, commit them, and **re-run Step 2** on the final `HEAD` before pushing.
+
+4. Push
    - Re-run the commit review gate against the final commit sequence.
    - Use `git push --force-with-lease` after rebase/history rewrite.
    - For a new branch, use an explicit refspec: `git push origin HEAD:refs/heads/<branch>`, then set upstream to `origin/<branch>`. Never rely on an inherited upstream.
 
-4. Create or update PR
+5. Create or update PR
    - Read the complete final diff against the intended base before writing the description; statistics and commit titles are not enough.
    - Check for repository PR templates in `.github/`, the repository root, and `docs/`. Preserve the applicable template's required sections and machine-owned fields. If the template choice is ambiguous, ask; do not merge templates.
    - If the diff adds or changes a README or docs page, check it against the `tech-writing` skill's rules for repository docs before writing the description.
@@ -80,14 +86,14 @@ Load the `coding` skill's change-sequencing and commit-message rules. Target at 
    - If PR does not exist, create it via `gh pr create`; otherwise reuse it and continue.
    - If arguments are provided to the skill invocation, use them as PR title.
 
-5. Monitor CI and feedback loop
+6. Monitor CI and feedback loop
    - Poll `gh pr checks <number>` every 30-60s until checks complete.
    - On failed checks, inspect logs (`gh run view <run-id> --log-failed`), fix, commit, push, and resume monitoring.
    - Diagnose non-`CLEAN` states. Pending checks, review requirements and stack dependencies are not evidence of drift. Rebase only when needed against the actual base, then regenerate, test and push affected branches.
    - Review PR comments (human and bots); apply valid suggestions, explain rejected ones briefly, and report uncertain ones.
    - After the commit addressing a review comment is pushed, re-read the remote diff, reply when useful, and resolve that review thread. Never resolve a thread before its fix is upstream, or when the concern remains open or was declined.
 
-6. Done
+7. Done
    - Recheck each live base and head. Report each PR URL in dependency order, its CI and merge state, and any blocker. Claim merge readiness only for green checks, resolved addressed threads and a `CLEAN` merge state.
 
 ## Safety rules

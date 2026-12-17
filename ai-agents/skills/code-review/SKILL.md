@@ -29,23 +29,30 @@ Before recommending approval, actively try to disprove the PR:
 
 ### 1. Scope and context
 
+This skill operates in two modes:
+- **Pre-push local branch review** (mandatory by default before pushing new or substantively revised code via `send-pr`, unless the user explicitly waives it): inspect `git diff <base>...HEAD` and local commits directly against `coding` and the language skill. Skip GitHub review mutation/posting; fix blockers and re-run the repo's build/lint/test gate before pushing.
+- **GitHub PR review**: inspect the open PR, comments, checks, and diff, then follow the mutation discipline in Step 5.
+
 - Read repo instructions. Classify each repo as `service`, `library`, or `hybrid`.
 - Load skills in the parent session before reviewing:
   - Always load `coding` for language-agnostic principles.
-  - Load language-specific skills based on the PR: `go-development` for Go, etc.
+  - Load language-specific skills based on the change: `rust-development` for Rust, `go-development` for Go, etc.
   - Load `dune-explore` for ownership/archeology, `k8s-debug` or `log-investigator` when operationally motivated.
   - If no local skill covers the language/framework, say so. Use `find-skills` for discovery only if the user asks; never install skills mid-review.
 - If the PR references a Tracks task (linked from the PR or named in the branch), read it through the Railway Tracks tools when available. If Tracks is unavailable, use the PR context and mark the task context unverified rather than blocking the review.
-- Read existing PR discussion before judging severity: issue comments, review threads, and author replies. Extract explicit scope limits, migration plans, companion PRs, and claims like "internal-only" or "all clients are being updated together".
+- For GitHub PRs, read existing PR discussion before judging severity: issue comments, review threads, and author replies. Extract explicit scope limits, migration plans, companion PRs, and claims like "internal-only" or "all clients are being updated together".
 - For stacked work, review base PRs first and descendants against their actual base branch.
 - Compatibility findings need actual blast-radius analysis. An exported API change in an internal repo, a brand-new API, or a PR with companion client updates in flight is not a blocker by default. It blocks when unmanaged consumers or rollout ordering make it unsafe.
 
 ### 2. Coordinate a bounded reviewer pass
 
-- Delegation is optional evidence, never a prerequisite for finishing the review.
-- A delegated review has a hard **10-minute wall-clock deadline per PR**. Invoke the `code-reviewer` only through a tool or process that enforces that deadline. A deadline written only in the prompt does not count. If the available subagent tool has no timeout parameter, skip delegation and review directly.
+- Prefer an **isolated, fresh-context adversarial reviewer** whenever the harness provides a read-only reviewer with an enforceable deadline — especially for pre-push self-review where the parent session wrote the code and carries confirmation bias. Delegation is still bounded evidence, never a blocking prerequisite if unavailable.
+- A delegated review has a hard **10-minute wall-clock deadline per PR/branch**. Invoke the reviewer only through a tool or process that enforces that deadline (a deadline written only in the prompt does not count). If no available delegation tool supports an enforced timeout, skip delegation, review directly in the parent session, and record `Independent reviewer: skipped (no timeout-enforced delegation tool)` under `Unverified`.
 - Never place a subagent call in a parallel tool batch: the batch remains blocked until every call returns.
-- In Pi, use the `code-reviewer` defined in `~/.pi/agent/agents/code-reviewer.md`. In another harness, use its native reviewer only when the same deadline and isolation guarantees are enforceable. Pass the paths of `coding` and each relevant language/domain skill; the isolated agent must read those files itself.
+- Harness routing:
+  - In Pi, prefer `agent_spawn` with a fresh root path (e.g., `/review-<slug>`, **not** `/root/...` so it inherits zero parent context), `type: "reviewer"`, and an enforced `timeoutMs` (up to `300000` ms; re-arm at most once up to the 10-minute cap). Use `~/.pi/agent/agents/code-reviewer.md` only when invoked through a runner with an enforced wall-clock timeout.
+  - In Claude Code or another harness, use its native read-only `code-reviewer` subagent when the same isolation and deadline guarantees are enforceable.
+  - Always pass the exact paths of `coding` and each relevant language/domain skill (e.g., `rust-development`, `go-development`); the isolated agent must read those files itself.
 - Build the task from `references/subagent-prompt-template.md`, including the absolute deadline plus ticket, PR-discussion, stack, and cross-repo context already gathered.
 - Never pass your own hypotheses to an agent as established fact. Do not write "this leaks on the error path" or "another reviewer confirmed X" for a conclusion you reached yourself. The agent builds on it and returns it, and you then read your own idea as independent corroboration. To get a hypothesis checked, send it to exactly one agent as an open question with no answer attached.
 - A review mission the user set is not bias. "Weight security, this is auth code" scopes the review; pass it to every agent verbatim, as the user's scope. The prohibition covers conclusions you formed, not the mission you were given.
