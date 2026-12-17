@@ -15,3 +15,23 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+
+# Oxide pattern: ban footgun APIs with a reason naming the safe replacement.
+# Enforced automatically by `clippy::all = "deny"`. Pair with
+# `allow_attributes = "deny"` so exceptions require
+# `#[expect(clippy::disallowed_methods, reason = "...")]` (fails when stale).
+disallowed-methods = [
+    { path = "std::boxed::Box::leak", reason = "unbounded lifetime; keep leaks in a documented leaf" },
+    # Async crates:
+    # { path = "std::thread::sleep", reason = "blocks executor; use async sleep or injected timer" },
+    # Deterministic / simulation crates:
+    # { path = "std::time::SystemTime::now", reason = "non-deterministic; inject a Clock" },
+]
+
+# disallowed-types = [
+#     { path = "std::sync::Mutex", reason = "use parking_lot::Mutex or crate-standard lock" },
+# ]
+
+# disallowed-macros = [
+#     { path = "std::println", reason = "libraries use tracing, not stdout" },
+# ]

@@ -1,0 +1,47 @@
+# Canonical Rust DX and CI contract.
+# Local runs and CI invoke the same targets (`make check` / `make ci`).
+# Customize FEATURE_CHECKS if the crate ships with `--no-default-features` or
+# specific release feature sets.
+
+CARGO ?= cargo
+RUSTDOCFLAGS_STRICT := -D warnings -D rustdoc::broken_intra_doc_links
+
+.PHONY: setup fmt fmt-fix lint test miri check ci bench
+
+setup:
+	rustup show active-toolchain
+	rustup component add rustfmt clippy
+	@command -v cargo-nextest >/dev/null || { echo "missing cargo-nextest (install: cargo install cargo-nextest --locked)"; exit 1; }
+	@command -v cargo-deny >/dev/null || { echo "missing cargo-deny (install: cargo install cargo-deny --locked)"; exit 1; }
+	@command -v cargo-machete >/dev/null || { echo "missing cargo-machete (install: cargo install cargo-machete --locked)"; exit 1; }
+
+fmt:
+	$(CARGO) fmt --all -- --check
+
+fmt-fix:
+	$(CARGO) fmt --all
+
+lint: fmt
+	$(CARGO) clippy --locked --workspace --all-targets -- -D warnings
+	$(CARGO) clippy --locked --workspace --all-targets --all-features -- -D warnings
+	# Uncomment if the crate supports or ships `--no-default-features`:
+	# $(CARGO) clippy --locked --workspace --no-default-features --lib --bins -- -D warnings
+	RUSTDOCFLAGS="$(RUSTDOCFLAGS_STRICT)" $(CARGO) doc --locked --workspace --no-deps
+	RUSTDOCFLAGS="$(RUSTDOCFLAGS_STRICT)" $(CARGO) doc --locked --workspace --no-deps --all-features
+	@if [ -f deny.toml ]; then $(CARGO) deny check; fi
+	@if command -v cargo-machete >/dev/null; then $(CARGO) machete --with-metadata; fi
+
+test:
+	$(CARGO) nextest run --locked --workspace --all-features --profile ci
+	$(CARGO) test --locked --workspace --doc --all-features
+
+# Run on crates with `unsafe` blocks (requires nightly + miri component).
+miri:
+	$(CARGO) +nightly miri test --locked --workspace --lib
+
+# Single canonical local + CI PR gate.
+check: lint test
+ci: check
+
+bench:
+	$(CARGO) bench --locked --workspace

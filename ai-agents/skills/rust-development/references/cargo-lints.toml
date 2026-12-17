@@ -53,6 +53,8 @@ allow_attributes_without_reason = "deny"
 missing_errors_doc = "warn"
 missing_panics_doc = "deny"            # any remaining panic path is documented
 
-# --- pedantic lints allowed with a reason ---
+# --- pedantic / cargo lints allowed with a reason ---
 module_name_repetitions = "allow"      # domain names beat short names (coding skill: naming)
 must_use_candidate = "allow"           # noisy; review API annotations explicitly, then unused_must_use enforces them
+cargo_common_metadata = "allow"        # internal publish = false crates; remove for crates.io libraries
+multiple_crate_versions = "allow"      # noisy across transitive workspace deps; govern duplicates in deny.toml

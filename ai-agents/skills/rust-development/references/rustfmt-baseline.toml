@@ -1,0 +1,9 @@
+# Baseline rustfmt.toml for Rust crates (stable-only options).
+# Rustfmt defaults already match 4-space indentation and a 100-column measure.
+# Nightly-only options (imports_granularity, group_imports, wrap_comments) are
+# intentionally omitted so plain `cargo fmt` works on pinned stable toolchains.
+
+style_edition = "2024"
+newline_style = "Unix"
+use_field_init_shorthand = true
+use_try_shorthand = true
