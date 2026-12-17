@@ -18,10 +18,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { Message, Usage } from "@earendil-works/pi-ai";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import {
 	CONFIG_DIR_NAME,
 	type ExtensionAPI,
+	type ExtensionContext,
 	getAgentDir,
 	getMarkdownTheme,
 	withFileMutationQueue,
@@ -302,12 +303,34 @@ function getPiInvocation(args: string[]): { command: string; args: string[] } {
 
 type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
 
+const modelAliases = new Map([
+	["astra", "openai-codex/gpt-6.3-astra"],
+	["neon", "google-vertex/gemini-4-neon"],
+	["opus", "anthropic/claude-opus-5-5"],
+]);
+
+function resolveModel(ctx: ExtensionContext, configured: string | undefined, override: string | undefined) {
+	if (override === undefined) return configured;
+
+	const suffix = /:(off|minimal|low|medium|high|xhigh|max)$/;
+	const name = override.replace(suffix, "");
+	const current = name === "current";
+	const id = modelAliases.get(name.toLowerCase()) ?? name;
+	const model = current ? ctx.model : ctx.modelRegistry.getAvailable().find((m) => `${m.provider}/${m.id}` === id);
+	if (!model) throw new Error(`Unavailable subagent model: ${id}`);
+
+	const level = override.match(suffix)?.[1] ?? (current ? ctx.thinkingLevel : configured?.match(suffix)?.[1]);
+	if (level && !getSupportedThinkingLevels(model).some((supported) => supported === level)) {
+		throw new Error(`Unsupported thinking level for ${id}: ${level}. Specify a supported :level.`);
+	}
+	return `${model.provider}/${model.id}${level ? ":" + level : ""}`;
+}
+
 async function runSingleAgent(
 	defaultCwd: string,
 	agents: AgentConfig[],
-	agentName: string,
-	task: string,
-	cwd: string | undefined,
+	{ agent: agentName, task, cwd }: { agent: string; task: string; cwd?: string },
+	model: string | undefined,
 	step: number | undefined,
 	signal: AbortSignal | undefined,
 	onUpdate: OnUpdateCallback | undefined,
@@ -332,7 +355,7 @@ async function runSingleAgent(
 	// --no-context-files: subagents must NOT inherit the parent AGENTS.md
 	// (e.g. mandatory LESSONS.md load). Per-agent guidance lives in agent frontmatter.
 	const args: string[] = ["--mode", "json", "-p", "--no-session", "--no-context-files"];
-	if (agent.model) args.push("--model", agent.model);
+	if (model) args.push("--model", model);
 	if (agent.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
 
 	let tmpPromptDir: string | null = null;
@@ -346,7 +369,7 @@ async function runSingleAgent(
 		messages: [],
 		stderr: "",
 		usage: createUsageStats(),
-		model: agent.model,
+		model,
 		step,
 	};
 
@@ -470,24 +493,33 @@ async function runSingleAgent(
 	}
 }
 
+const ModelOverride = Type.Optional(Type.String({
+	description: "One-off model: astra, neon, opus, current (parent), or exact provider/id. Optional :thinking suffix. Item overrides call; omit for agent default.",
+	minLength: 1,
+}));
+
 const TaskItem = Type.Object({
+	model: ModelOverride,
 	agent: Type.String({ description: "Name of the agent to invoke" }),
 	task: Type.String({ description: "Task to delegate to the agent" }),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
 });
 
 const ChainItem = Type.Object({
+	model: ModelOverride,
 	agent: Type.String({ description: "Name of the agent to invoke" }),
 	task: Type.String({ description: "Task with optional {previous} placeholder for prior output" }),
 	cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
 });
 
-const AgentScopeSchema = StringEnum(["user", "project", "both"] as const, {
+const AgentScopeSchema = Type.Enum(["user", "project", "both"] as const, {
+	type: "string",
 	description: 'Which agent directories to use. Default: "user". Use "both" to include project-local agents.',
 	default: "user",
 });
 
 const SubagentParams = Type.Object({
+	model: ModelOverride,
 	agent: Type.Optional(Type.String({ description: "Name of the agent to invoke (for single mode)" })),
 	task: Type.Optional(Type.String({ description: "Task to delegate (for single mode)" })),
 	tasks: Type.Optional(Type.Array(TaskItem, { description: "Array of {agent, task} for parallel execution" })),
@@ -505,6 +537,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Subagent",
 		description: [
 			"Delegate tasks to specialized subagents with isolated context.",
+			"Only set model when the user requests it (e.g. code-reviewer with opus:high). A model alone keeps the agent's effort; current inherits the parent's model and effort.",
 			"Modes: single (agent + task), parallel (tasks array), chain (sequential with {previous} placeholder).",
 			`Default agent scope is "user" (from ${path.join(getAgentDir(), "agents")}).`,
 			`To enable project-local agents in ${CONFIG_DIR_NAME}/agents, set agentScope: "both" (or "project").`,
@@ -543,6 +576,24 @@ export default function (pi: ExtensionAPI) {
 					details: makeDetails("single")([]),
 				};
 			}
+
+			if (params.tasks && params.tasks.length > MAX_PARALLEL_TASKS)
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Too many parallel tasks (${params.tasks.length}). Max is ${MAX_PARALLEL_TASKS}.`,
+						},
+					],
+					details: makeDetails("parallel")([]),
+				};
+
+			// Reject bad overrides before any child can start, including earlier steps of a chain.
+			const requests = params.chain?.length ? params.chain : params.tasks?.length ? params.tasks : [params];
+			const models = requests.map((request) => {
+				const configured = agents.find((a) => a.name === request.agent)?.model;
+				return resolveModel(ctx, configured, request.model ?? params.model);
+			});
 
 			if ((agentScope === "project" || agentScope === "both") && confirmProjectAgents && ctx.hasUI) {
 				const requestedAgentNames = new Set<string>();
@@ -595,9 +646,8 @@ export default function (pi: ExtensionAPI) {
 					const result = await runSingleAgent(
 						ctx.cwd,
 						agents,
-						step.agent,
-						taskWithContext,
-						step.cwd,
+						{ ...step, task: taskWithContext },
+						models[i],
 						i + 1,
 						signal,
 						chainUpdate,
@@ -625,17 +675,6 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (params.tasks && params.tasks.length > 0) {
-				if (params.tasks.length > MAX_PARALLEL_TASKS)
-					return {
-						content: [
-							{
-								type: "text",
-								text: `Too many parallel tasks (${params.tasks.length}). Max is ${MAX_PARALLEL_TASKS}.`,
-							},
-						],
-						details: makeDetails("parallel")([]),
-					};
-
 				// Track all results for streaming updates
 				const allResults: SingleResult[] = new Array(params.tasks.length);
 
@@ -669,9 +708,8 @@ export default function (pi: ExtensionAPI) {
 					const result = await runSingleAgent(
 						ctx.cwd,
 						agents,
-						t.agent,
-						t.task,
-						t.cwd,
+						t,
+						models[index],
 						undefined,
 						signal,
 						// Per-task update callback
@@ -694,7 +732,7 @@ export default function (pi: ExtensionAPI) {
 					const status = isFailedResult(r)
 						? `failed${r.stopReason && r.stopReason !== "end" ? ` (${r.stopReason})` : ""}`
 						: "completed";
-					return `### [${r.agent}] ${status}\n\n${output}`;
+					return `### [${r.agent}${r.model ? ` · ${r.model}` : ""}] ${status}\n\n${output}`;
 				});
 				return {
 					content: [
@@ -712,9 +750,8 @@ export default function (pi: ExtensionAPI) {
 				const result = await runSingleAgent(
 					ctx.cwd,
 					agents,
-					params.agent,
-					params.task,
-					params.cwd,
+					{ agent: params.agent, task: params.task, cwd: params.cwd },
+					models[0],
 					undefined,
 					signal,
 					onUpdate,
