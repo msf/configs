@@ -6,7 +6,7 @@
       "apiKey": "llama-swap",
       "compat": {
         "supportsDeveloperRole": false,
-        "supportsReasoningEffort": false,
+        "supportsReasoningEffort": true,
         "supportsUsageInStreaming": false,
         "maxTokensField": "max_tokens"
       },
@@ -15,6 +15,7 @@
           "id": "qwen38-27b",
           "name": "Qwen3.8 27B IQ4_R L-v4 (radiance)",
           "reasoning": true,
+          "thinkingLevelMap": { "off": "none", "minimal": null, "medium": null, "xhigh": "xhigh" },
           "input": ["text", "image"],
           "contextWindow": 131072,
           "maxTokens": 32768,
