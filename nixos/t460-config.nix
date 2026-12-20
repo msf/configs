@@ -16,7 +16,7 @@ let
   };
 in
 {
-  imports = [ ./t460-hw-config.nix ./shelly2vm.nix ];
+  imports = [ ./t460-hw-config.nix ./shelly2vm.nix ./ssh-password-private-only.nix ];
 
   boot.loader.systemd-boot.enable = true;
   # The ESP is only 512M and also holds the kernels.
@@ -87,7 +87,6 @@ in
     enable = true;
     settings = {
       PermitRootLogin = "prohibit-password";
-      PasswordAuthentication = false;
     };
   };
 

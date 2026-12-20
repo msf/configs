@@ -8,6 +8,7 @@
   imports =
     [ # Include the results of the hardware scan.
       ./hardware-configuration.nix
+      ./ssh-password-private-only.nix
     ];
 
   hardware = {
@@ -185,7 +186,6 @@
   services.openssh = {
     enable = true;
     settings = {
-      PasswordAuthentication = false;
       PermitRootLogin = "prohibit-password";
     };
   };

@@ -5,7 +5,7 @@
 { pkgs, options, ... }:
 
 {
-  imports = [ ./margiehamilton-hw-config.nix ];
+  imports = [ ./margiehamilton-hw-config.nix ./ssh-password-private-only.nix ];
 
   # Use the systemd-boot EFI boot loader.
   boot.loader.systemd-boot.enable = true;
@@ -151,7 +151,6 @@
     enable = true;
     settings = {
       PermitRootLogin = "prohibit-password";
-      PasswordAuthentication = false;
     };
   };
   users.users.root.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMi8xVr7C/qB+DGIGa07Hm9uv0pTKZ8qbX8DywAteaXP root@hopper" ];

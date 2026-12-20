@@ -8,6 +8,7 @@
   imports =
     [ # Include the results of the hardware scan.
       ./x99-hw-config.nix
+      ./ssh-password-private-only.nix
     ];
   nixpkgs.config.allowUnfree = true;
 
@@ -140,7 +141,6 @@
   services.openssh = {
     enable = true;
     settings.PermitRootLogin = "prohibit-password";
-    settings.PasswordAuthentication = false;
   };
   users.users.root.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMi8xVr7C/qB+DGIGa07Hm9uv0pTKZ8qbX8DywAteaXP root@hopper" ];
 
