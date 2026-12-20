@@ -1,0 +1,386 @@
+// Flash-Next hyperconnection command composition.
+// The prepared stage supplies capacities and parameter bindings; these
+// commands own intermediate buffers and ordered device launches.
+
+config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
+
+// 0: one-launch full-K wide down GEMM; 1: four fixed K slices plus an ordered reduction.
+config.decl @flash_next.hc_down_schedule : %value: index where [range(%value, 0, 1)]
+
+// Decode mixer designs (config.loom); every alternative is bit-identical.
+config.decl @flash_next.hc_decode_down : %value: index where [range(%value, 0, 10)]
+
+config.decl @flash_next.hc_decode_up : %value: index where [range(%value, 0, 4), multiple_of(%value, 2)]
+
+config.decl @flash_next.hc_decode_combine : %value: index where [range(%value, 0, 1)]
+
+config.decl @flash_next.hc_prefetch_bytes : %value: index where [range(%value, 0, 3481600), multiple_of(%value, 65536)]
+
+kernel.decl @hc_down_inject_staged(%active_rows: index) launch(%span: buffer, %normalized: buffer, %down_weight: buffer, %injection_weight: buffer, %lowrank: buffer, %injection: buffer)
+
+kernel.decl @hc_up_mix_wide(%neural_enabled: i1, %row_capacity: index) launch(%capacity_argument: index, %span: buffer, %normalized: buffer, %lowrank: buffer, %weight: buffer, %mixed: buffer)
+
+kernel.decl @hc_combine_normalize_wide(%live_rows: index) launch(%span: buffer, %residual: buffer, %projected: buffer, %injection: buffer, %gamma: buffer, %output: buffer, %normalized: buffer)
+
+kernel.decl @hc_prefetch_weight(%enabled: i1) launch(%weight: buffer, %sink: buffer)
+
+config.decl @flash_next.decode_prefetch : %value: index where [range(%value, 0, 1)]
+
+// Warm-up chunk count for one decode prefetch site: %chunks 64 KiB chunks when
+// decode_prefetch is on and the packet has one to four rows, else none.
+func.def public pure inline @flash_next_decode_prefetch(%workload_count: index, %chunks: index) -> (index) {
+  %c0 = index.constant 0 : index
+  %c4 = index.constant 4 : index
+  %enabled = config.get @flash_next.decode_prefetch : index
+  %on = index.cmp ne, %enabled, %c0 : index
+  %live = index.cmp ne, %workload_count, %c0 : index
+  %small = index.cmp ule, %workload_count, %c4 : index
+  %decode = scalar.andi %live, %small : i1
+  %use = scalar.andi %on, %decode : i1
+  %count = scf.select %use, %chunks, %c0 : index
+  func.return %count : index
+}
+
+// Which decode designs this capacity uses: the staged down/inject replaces the
+// base kernel where its token batch is one (capacities up to four), the wide
+// up/mix serves single-token capacities, and the prefetch accompanies a
+// decode-sized combine or normalize launch.
+func.def pure inline @flash_next_hc_decode_designs() -> (i1, i1, i1, i1) {
+  %tokens = config.get @flash_next.token_count : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %down = config.get @flash_next.hc_decode_down : index
+  %up = config.get @flash_next.hc_decode_up : index
+  %combine = config.get @flash_next.hc_decode_combine : index
+  %bytes = config.get @flash_next.hc_prefetch_bytes : index
+  %down_chosen = index.cmp ne, %down, %c0 : index
+  %small = index.cmp ule, %tokens, %c4 : index
+  %staged = scalar.andi %down_chosen, %small : i1
+  %up_chosen = index.cmp ne, %up, %c0 : index
+  %single = index.cmp eq, %tokens, %c1 : index
+  %wide_up = scalar.andi %up_chosen, %single : i1
+  %wide_combine = index.cmp ne, %combine, %c0 : index
+  %prefetch = index.cmp ne, %bytes, %c0 : index
+  func.return %staged, %wide_up, %wide_combine, %prefetch : i1, i1, i1, i1
+}
+
+// Prefill (matrix-route) mixers: 0 materializes BF16 normalized rows; 1 has the
+// combine publish only an F32 inverse RMS per token and stream, and the matrix
+// GEMMs rebuild the normalized operands from the residual (bit-identical).
+config.decl @flash_next.hc_prefill_scaled : %value: index where [range(%value, 0, 1)]
+
+kernel.decl @hc_down_inject(%active_rows: index) launch(%span: buffer, %normalized: buffer, %down_weight: buffer, %injection_weight: buffer, %lowrank: buffer, %injection: buffer)
+
+kernel.decl @hc_down_inject_q8(%neural_enabled: i1) launch(%span: buffer, %normalized: buffer, %down_weight: buffer, %injection_weight: buffer, %lowrank: buffer, %injection: buffer)
+
+kernel.decl @hc_inject_only(%neural_enabled: i1) launch(%span: buffer, %normalized: buffer, %down_weight: buffer, %injection_weight: buffer, %lowrank: buffer, %injection: buffer)
+
+kernel.decl @hc_inject_only_q8(%neural_enabled: i1) launch(%span: buffer, %normalized: buffer, %down_weight: buffer, %injection_weight: buffer, %lowrank: buffer, %injection: buffer)
+
+kernel.decl @hc_matrix_down(%active_rows: index) launch(%span: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+kernel.decl @hc_matrix_down_half(%active_rows: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer, %partial: buffer)
+
+kernel.decl @hc_matrix_down_reduce(%active_rows: index) launch(%epoch: buffer, %partial: buffer, %output: buffer)
+
+kernel.decl @hc_matrix_down_int8(%active_rows: index) launch(%epoch_arg: buffer, %input_arg: buffer, %weight_arg: buffer, %output_arg: buffer)
+
+kernel.decl @hc_matrix_up(%active_rows: index) launch(%span: buffer, %normalized: buffer, %input: buffer, %weight: buffer, %output: buffer)
+
+// Scaled variants: %input / %residual is the BF16 residual, %scales the F32
+// inverse RMS per token and stream, %gamma the mixer's folded norm scales.
+kernel.decl @hc_matrix_down_scaled(%active_rows: index) launch(%span: buffer, %input: buffer, %weight: buffer, %output: buffer, %scales: buffer, %gamma: buffer)
+
+kernel.decl @hc_matrix_down_half_scaled(%active_rows: index) launch(%epoch: buffer, %input: buffer, %weight: buffer, %output: buffer, %partial: buffer, %scales: buffer, %gamma: buffer)
+
+kernel.decl @hc_matrix_up_scaled(%active_rows: index) launch(%span: buffer, %residual: buffer, %input: buffer, %weight: buffer, %output: buffer, %scales: buffer, %gamma: buffer)
+
+kernel.decl @hc_normalize(%neural_enabled: i1, %row_capacity: index) launch(%capacity_argument: index, %span: buffer, %residual: buffer, %gamma: buffer, %normalized: buffer)
+
+kernel.decl @hc_up_mix(%neural_enabled: i1, %row_capacity: index) launch(%capacity_argument: index, %span: buffer, %normalized: buffer, %lowrank: buffer, %weight: buffer, %mixed: buffer)
+
+// K-slice partial workspace for the split down schedule: 64-row tiles of four
+// 320-wide F32 slices. Other schedules and routes bind a minimal buffer.
+func.def pure inline @flash_next_hc_down_partial_bytes(%tokens: index, %half_rows: index) -> (offset) {
+  %schedule = config.get @flash_next.hc_down_schedule : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c63 = index.constant 63 : index
+  %c64 = index.constant 64 : index
+  %split = index.cmp eq, %schedule, %c1 : index
+  %half = index.cmp ne, %half_rows, %c0 : index
+  %used = scalar.andi %split, %half : i1
+  %padded = index.add %tokens, %c63 : index
+  %tiles = index.div %padded, %c64 : index
+  %rows = index.mul %tiles, %c64 : index
+  %minimum = index.constant 1 : index
+  %count = scf.select %used, %rows, %minimum : index
+  %row_bytes = index.constant 5120 : offset
+  %bytes = index.scale %count, %row_bytes : index, offset -> offset
+  func.return %bytes : offset
+}
+
+// Attention and FFN bind different parameters to the same packed schedule.
+command.def @flash_next_hc(%neural_enabled: i1, %injection_bytes: index, %q8_injection: i1, %gamma: view<4x2560xf32>, %down_weight: view<3481600xi8>, %up_weight: view<3481600xi8>, %injection_weight: view<[%injection_bytes]xi8>) launch(%span: buffer, %residual: buffer, %injection: buffer, %mixed: buffer) {
+  %tokens = config.get @flash_next.token_count : index
+  %residual_row_bytes = index.constant 20480 : offset
+  %rank_row_bytes = index.constant 640 : offset
+  %residual_bytes = index.scale %tokens, %residual_row_bytes : index, offset -> offset
+  %rank_bytes = index.scale %tokens, %rank_row_bytes : index, offset -> offset
+  %normalized = buffer.alloca<global> align(256) %residual_bytes : buffer
+  %lowrank = buffer.alloca<global> align(256) %rank_bytes : buffer
+  kernel.launch @hc_normalize[%neural_enabled, %tokens](%tokens, %span, %residual, %gamma, %normalized) : [i1, index](index, buffer, buffer, view<4x2560xf32>, buffer)
+  // Capacities of at least 128 select the matrix schedule.
+  // The immutable live extent still guards partial and empty workgroups.
+  %threshold = index.constant 128 : index
+  %matrix = index.cmp uge, %tokens, %threshold : index
+  scf.if %matrix {
+    %c0 = index.constant 0 : index
+    %active_rows = scf.select %neural_enabled, %tokens, %c0 : index
+    %half_threshold = index.constant 4096 : index
+    %use_half = index.cmp uge, %tokens, %half_threshold : index
+    scf.if %use_half {
+      %partial_bytes = func.call pure @flash_next_hc_down_partial_bytes(%tokens, %active_rows) : (index, index) -> (offset)
+      %partial = buffer.alloca<global> align(256) %partial_bytes : buffer
+      kernel.launch @hc_matrix_down_half[%active_rows](%span, %normalized, %down_weight, %lowrank, %partial) : [index](buffer, buffer, view<3481600xi8>, buffer, buffer)
+      %schedule = config.get @flash_next.hc_down_schedule : index
+      %c1 = index.constant 1 : index
+      %split = index.cmp eq, %schedule, %c1 : index
+      scf.if %split {
+        kernel.launch @hc_matrix_down_reduce[%active_rows](%span, %partial, %lowrank) : [index](buffer, buffer, buffer)
+      }
+    } else {
+      kernel.launch @hc_matrix_down[%active_rows](%span, %normalized, %down_weight, %lowrank) : [index](buffer, buffer, view<3481600xi8>, buffer)
+    }
+    scf.if %q8_injection {
+      kernel.launch @hc_inject_only_q8[%neural_enabled](%span, %normalized, %down_weight, %injection_weight, %lowrank, %injection) : [i1](buffer, buffer, view<3481600xi8>, view<[%injection_bytes]xi8>, buffer, buffer)
+    } else {
+      kernel.launch @hc_inject_only[%neural_enabled](%span, %normalized, %down_weight, %injection_weight, %lowrank, %injection) : [i1](buffer, buffer, view<3481600xi8>, view<[%injection_bytes]xi8>, buffer, buffer)
+    }
+    kernel.launch @hc_matrix_up[%active_rows](%span, %normalized, %lowrank, %up_weight, %mixed) : [index](buffer, buffer, buffer, view<3481600xi8>, buffer)
+  } else {
+    scf.if %q8_injection {
+      kernel.launch @hc_down_inject_q8[%neural_enabled](%span, %normalized, %down_weight, %injection_weight, %lowrank, %injection) : [i1](buffer, buffer, view<3481600xi8>, view<[%injection_bytes]xi8>, buffer, buffer)
+    } else {
+      %c0 = index.constant 0 : index
+      %active_rows = scf.select %neural_enabled, %tokens, %c0 : index
+      %staged, %wide_up, %wide_combine, %prefetch = func.call pure @flash_next_hc_decode_designs() : () -> (i1, i1, i1, i1)
+      scf.if %staged {
+        kernel.launch @hc_down_inject_staged[%active_rows](%span, %normalized, %down_weight, %injection_weight, %lowrank, %injection) : [index](buffer, buffer, view<3481600xi8>, view<[%injection_bytes]xi8>, buffer, buffer)
+      } else {
+        kernel.launch @hc_down_inject[%active_rows](%span, %normalized, %down_weight, %injection_weight, %lowrank, %injection) : [index](buffer, buffer, view<3481600xi8>, view<[%injection_bytes]xi8>, buffer, buffer)
+      }
+    }
+    %designs_down, %designs_up, %designs_combine, %designs_prefetch = func.call pure @flash_next_hc_decode_designs() : () -> (i1, i1, i1, i1)
+    scf.if %designs_up {
+      kernel.launch @hc_up_mix_wide[%neural_enabled, %tokens](%tokens, %span, %normalized, %lowrank, %up_weight, %mixed) : [i1, index](index, buffer, buffer, buffer, view<3481600xi8>, buffer)
+    } else {
+      kernel.launch @hc_up_mix[%neural_enabled, %tokens](%tokens, %span, %normalized, %lowrank, %up_weight, %mixed) : [i1, index](index, buffer, buffer, buffer, view<3481600xi8>, buffer)
+    }
+  }
+  command.return
+}
+
+command.def public @flash_next_hc_attn(%neural_enabled: i1, %layer: index) launch(%parameters: buffer, %span: buffer, %residual: buffer, %injection: buffer, %mixed: buffer) {
+  %gamma = command.parameter %parameters, "blk.{}.hc_attn_norm.weight"[%layer] : view<4x2560xf32>
+  %down_weight = command.parameter %parameters, "blk.{}.hc_attn_down.weight"[%layer] : view<3481600xi8>
+  %up_weight = command.parameter %parameters, "blk.{}.hc_attn_up.weight"[%layer] : view<3481600xi8>
+  %predictor_layer = index.constant 48 : index
+  %q8_injection = index.cmp eq, %layer, %predictor_layer : index
+  %q8_bytes = index.constant 43520 : index
+  %f32_bytes = index.constant 163840 : index
+  %injection_bytes = scf.select %q8_injection, %q8_bytes, %f32_bytes : index
+  %injection_weight = command.parameter %parameters, "blk.{}.hc_attn_inject.weight"[%layer] : view<[%injection_bytes]xi8>
+  command.launch @flash_next_hc[%neural_enabled, %injection_bytes, %q8_injection, %gamma, %down_weight, %up_weight, %injection_weight](%span, %residual, %injection, %mixed) : [i1, index, i1, view<4x2560xf32>, view<3481600xi8>, view<3481600xi8>, view<[%injection_bytes]xi8>](buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @flash_next_hc_ffn(%neural_enabled: i1, %layer: index) launch(%parameters: buffer, %span: buffer, %residual: buffer, %injection: buffer, %mixed: buffer) {
+  %gamma = command.parameter %parameters, "blk.{}.hc_ffn_norm.weight"[%layer] : view<4x2560xf32>
+  %down_weight = command.parameter %parameters, "blk.{}.hc_ffn_down.weight"[%layer] : view<3481600xi8>
+  %up_weight = command.parameter %parameters, "blk.{}.hc_ffn_up.weight"[%layer] : view<3481600xi8>
+  %predictor_layer = index.constant 48 : index
+  %q8_injection = index.cmp eq, %layer, %predictor_layer : index
+  %q8_bytes = index.constant 43520 : index
+  %f32_bytes = index.constant 163840 : index
+  %injection_bytes = scf.select %q8_injection, %q8_bytes, %f32_bytes : index
+  %injection_weight = command.parameter %parameters, "blk.{}.hc_ffn_inject.weight"[%layer] : view<[%injection_bytes]xi8>
+  command.launch @flash_next_hc[%neural_enabled, %injection_bytes, %q8_injection, %gamma, %down_weight, %up_weight, %injection_weight](%span, %residual, %injection, %mixed) : [i1, index, i1, view<4x2560xf32>, view<3481600xi8>, view<3481600xi8>, view<[%injection_bytes]xi8>](buffer, buffer, buffer, buffer)
+  command.return
+}
+
+kernel.decl @hc_combine_normalize(%live_rows: index) launch(%span: buffer, %residual: buffer, %projected: buffer, %injection: buffer, %gamma: buffer, %output: buffer, %normalized: buffer)
+
+kernel.decl @hc_normalize_inject(%live_rows: index) launch(%span: buffer, %residual: buffer, %gamma: buffer, %normalized: buffer, %weight: buffer, %injection: buffer)
+
+kernel.decl @hc_combine_normalize_inject(%live_rows: index) launch(%span: buffer, %residual: buffer, %projected: buffer, %injection: buffer, %gamma: buffer, %output: buffer, %normalized: buffer, %weight: buffer, %next_injection: buffer)
+
+kernel.decl @hc_normalize_inject_int8(%live_rows: index) launch(%span: buffer, %residual: buffer, %gamma: buffer, %normalized: buffer, %weight: buffer, %injection: buffer, %quantized: buffer)
+
+kernel.decl @hc_combine_normalize_inject_int8(%live_rows: index) launch(%span: buffer, %residual: buffer, %projected: buffer, %injection: buffer, %gamma: buffer, %output: buffer, %normalized: buffer, %weight: buffer, %next_injection: buffer, %quantized: buffer)
+
+// Scaled variants write %scales ([tokens]x4 F32 inverse RMS) instead of normalized rows.
+kernel.decl @hc_normalize_inject_scaled(%live_rows: index) launch(%span: buffer, %residual: buffer, %gamma: buffer, %scales: buffer, %weight: buffer, %injection: buffer)
+
+kernel.decl @hc_combine_normalize_inject_scaled(%live_rows: index) launch(%span: buffer, %residual: buffer, %projected: buffer, %injection: buffer, %gamma: buffer, %output: buffer, %scales: buffer, %weight: buffer, %next_injection: buffer)
+
+kernel.decl @hc_normalize_inject_int8_scaled(%live_rows: index) launch(%span: buffer, %residual: buffer, %gamma: buffer, %scales: buffer, %weight: buffer, %injection: buffer, %quantized: buffer)
+
+kernel.decl @hc_combine_normalize_inject_int8_scaled(%live_rows: index) launch(%span: buffer, %residual: buffer, %projected: buffer, %injection: buffer, %gamma: buffer, %output: buffer, %scales: buffer, %weight: buffer, %next_injection: buffer, %quantized: buffer)
+
+// Scaled prefill mixers need one F32 inverse per token and stream; the
+// unscaled schedule binds a minimal buffer.
+func.def pure inline @flash_next_hc_scales(%tokens: index) -> (i1, offset) {
+  %setting = config.get @flash_next.hc_prefill_scaled : index
+  %c0 = index.constant 0 : index
+  %scaled = index.cmp ne, %setting, %c0 : index
+  %row_bytes = index.constant 16 : offset
+  %used = index.scale %tokens, %row_bytes : index, offset -> offset
+  %minimum = index.constant 16 : offset
+  %bytes = scf.select %scaled, %used, %minimum : offset
+  func.return %scaled, %bytes : i1, offset
+}
+
+func.decl pure @flash_next_hc_projection_rows(%packet: index, %active: index, %allow_quantized: i1) -> (index, index, index, index)
+
+func.decl pure @flash_next_hc_workspace(%capacity: index, %allow_quantized: i1) -> (index, index, offset, offset)
+
+// Scaled: the matrix routes read %residual and %scales (with %gamma) in place
+// of %normalized; the dot route always reads %normalized.
+command.def @flash_next_hc_mix_normalized(%dot_rows: index, %full_rows: index, %integer_rows: index, %half_rows: index, %scaled: i1, %gamma: view<4x2560xf32>, %down_weight: view<3481600xi8>, %up_weight: view<3481600xi8>, %injection_weight: view<4x10240xf32>) launch(%span: buffer, %normalized: buffer, %quantized: buffer, %injection: buffer, %mixed: buffer, %residual: buffer, %scales: buffer) {
+  %tokens = config.get @flash_next.token_count : index
+  %rank_row_bytes = index.constant 640 : offset
+  %rank_bytes = index.scale %tokens, %rank_row_bytes : index, offset -> offset
+  %lowrank = buffer.alloca<global> align(256) %rank_bytes : buffer
+  %c0 = index.constant 0 : index
+  %dot = index.cmp ne, %dot_rows, %c0 : index
+  %floating_rows = index.add %full_rows, %half_rows : index
+  %matrix_rows = index.add %floating_rows, %integer_rows : index
+  %partial_bytes = func.call pure @flash_next_hc_down_partial_bytes(%tokens, %half_rows) : (index, index) -> (offset)
+  %partial = buffer.alloca<global> align(256) %partial_bytes : buffer
+  %staged, %wide_up, %wide_combine, %prefetch = func.call pure @flash_next_hc_decode_designs() : () -> (i1, i1, i1, i1)
+  %staged_rows = scf.select %staged, %dot_rows, %c0 : index
+  %base_dot_rows = scf.select %staged, %c0, %dot_rows : index
+  %wide_dot = scalar.andi %dot, %wide_up : i1
+  %true = scalar.constant true : i1
+  %narrow_up = scalar.xori %wide_up, %true : i1
+  %base_dot = scalar.andi %dot, %narrow_up : i1
+  scf.if %scaled {
+    command.concurrent {
+      kernel.launch @hc_down_inject_staged[%staged_rows](%span, %normalized, %down_weight, %injection_weight, %lowrank, %injection) : [index](buffer, buffer, view<3481600xi8>, view<4x10240xf32>, buffer, buffer)
+      kernel.launch @hc_down_inject[%base_dot_rows](%span, %normalized, %down_weight, %injection_weight, %lowrank, %injection) : [index](buffer, buffer, view<3481600xi8>, view<4x10240xf32>, buffer, buffer)
+      kernel.launch @hc_matrix_down_scaled[%full_rows](%span, %residual, %down_weight, %lowrank, %scales, %gamma) : [index](buffer, buffer, view<3481600xi8>, buffer, buffer, view<4x2560xf32>)
+      kernel.launch @hc_matrix_down_int8[%integer_rows](%span, %quantized, %down_weight, %lowrank) : [index](buffer, buffer, view<3481600xi8>, buffer)
+      kernel.launch @hc_matrix_down_half_scaled[%half_rows](%span, %residual, %down_weight, %lowrank, %partial, %scales, %gamma) : [index](buffer, buffer, view<3481600xi8>, buffer, buffer, buffer, view<4x2560xf32>)
+    }
+  } else {
+    command.concurrent {
+      kernel.launch @hc_down_inject_staged[%staged_rows](%span, %normalized, %down_weight, %injection_weight, %lowrank, %injection) : [index](buffer, buffer, view<3481600xi8>, view<4x10240xf32>, buffer, buffer)
+      kernel.launch @hc_down_inject[%base_dot_rows](%span, %normalized, %down_weight, %injection_weight, %lowrank, %injection) : [index](buffer, buffer, view<3481600xi8>, view<4x10240xf32>, buffer, buffer)
+      kernel.launch @hc_matrix_down[%full_rows](%span, %normalized, %down_weight, %lowrank) : [index](buffer, buffer, view<3481600xi8>, buffer)
+      kernel.launch @hc_matrix_down_int8[%integer_rows](%span, %quantized, %down_weight, %lowrank) : [index](buffer, buffer, view<3481600xi8>, buffer)
+      kernel.launch @hc_matrix_down_half[%half_rows](%span, %normalized, %down_weight, %lowrank, %partial) : [index](buffer, buffer, view<3481600xi8>, buffer, buffer)
+    }
+  }
+  %schedule = config.get @flash_next.hc_down_schedule : index
+  %c1 = index.constant 1 : index
+  %split = index.cmp eq, %schedule, %c1 : index
+  %reduce = index.cmp ne, %half_rows, %c0 : index
+  %reduce_split = scalar.andi %split, %reduce : i1
+  scf.if %reduce_split {
+    kernel.launch @hc_matrix_down_reduce[%half_rows](%span, %partial, %lowrank) : [index](buffer, buffer, buffer)
+  }
+  scf.if %scaled {
+    command.concurrent {
+      kernel.launch @hc_up_mix_wide[%wide_dot, %dot_rows](%tokens, %span, %normalized, %lowrank, %up_weight, %mixed) : [i1, index](index, buffer, buffer, buffer, view<3481600xi8>, buffer)
+      kernel.launch @hc_up_mix[%base_dot, %dot_rows](%tokens, %span, %normalized, %lowrank, %up_weight, %mixed) : [i1, index](index, buffer, buffer, buffer, view<3481600xi8>, buffer)
+      kernel.launch @hc_matrix_up_scaled[%matrix_rows](%span, %residual, %lowrank, %up_weight, %mixed, %scales, %gamma) : [index](buffer, buffer, buffer, view<3481600xi8>, buffer, buffer, view<4x2560xf32>)
+    }
+  } else {
+    command.concurrent {
+      kernel.launch @hc_up_mix_wide[%wide_dot, %dot_rows](%tokens, %span, %normalized, %lowrank, %up_weight, %mixed) : [i1, index](index, buffer, buffer, buffer, view<3481600xi8>, buffer)
+      kernel.launch @hc_up_mix[%base_dot, %dot_rows](%tokens, %span, %normalized, %lowrank, %up_weight, %mixed) : [i1, index](index, buffer, buffer, buffer, view<3481600xi8>, buffer)
+      kernel.launch @hc_matrix_up[%matrix_rows](%span, %normalized, %lowrank, %up_weight, %mixed) : [index](buffer, buffer, buffer, view<3481600xi8>, buffer)
+    }
+  }
+  command.return
+}
+
+command.def public @flash_next_hc_normalize_mix(%workload_count: index, %gamma: view<4x2560xf32>, %down_weight: view<3481600xi8>, %up_weight: view<3481600xi8>, %injection_weight: view<4x10240xf32>) launch(%span: buffer, %residual: buffer, %injection: buffer, %mixed: buffer) {
+  %tokens = config.get @flash_next.token_count : index
+  %allow_quantized = scalar.constant true : i1
+  %bound, %tiles, %packed_origin, %bytes = func.call pure @flash_next_hc_workspace(%tokens, %allow_quantized) : (index, i1) -> (index, index, offset, offset)
+  %normalized = buffer.alloca<global> align(256) %bytes : buffer
+  %origin = index.constant 0 : offset
+  %integer_normalized = buffer.view %normalized[%origin] : buffer -> view<[%bound]x10240xbf16>
+  %quantized = buffer.view %normalized[%packed_origin] : buffer -> view<[%tiles]x184320xi8>
+  %dot_rows, %full_rows, %integer_rows, %half_rows = func.call pure @flash_next_hc_projection_rows(%workload_count, %workload_count, %allow_quantized) : (index, index, i1) -> (index, index, index, index)
+  %floating_rows = index.add %full_rows, %half_rows : index
+  %enabled = scalar.constant true : i1
+  %staged, %wide_up, %wide_combine, %prefetch = func.call pure @flash_next_hc_decode_designs() : () -> (i1, i1, i1, i1)
+  %c0 = index.constant 0 : index
+  %decode = index.cmp ne, %dot_rows, %c0 : index
+  %warm = scalar.andi %prefetch, %decode : i1
+  %sink_bytes = index.constant 16 : offset
+  %sink = buffer.alloca<global> align(16) %sink_bytes : buffer
+  %scaled, %scale_bytes = func.call pure @flash_next_hc_scales(%tokens) : (index) -> (i1, offset)
+  %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
+  scf.if %scaled {
+    command.concurrent {
+      kernel.launch @hc_prefetch_weight[%warm](%down_weight, %sink) : [i1](view<3481600xi8>, buffer)
+      kernel.launch @hc_normalize[%enabled, %dot_rows](%tokens, %span, %residual, %gamma, %normalized) : [i1, index](index, buffer, buffer, view<4x2560xf32>, buffer)
+      kernel.launch @hc_normalize_inject_scaled[%floating_rows](%span, %residual, %gamma, %scales, %injection_weight, %injection) : [index](buffer, buffer, view<4x2560xf32>, buffer, view<4x10240xf32>, buffer)
+      kernel.launch @hc_normalize_inject_int8_scaled[%integer_rows](%span, %residual, %gamma, %scales, %injection_weight, %injection, %quantized) : [index](buffer, buffer, view<4x2560xf32>, buffer, view<4x10240xf32>, buffer, view<[%tiles]x184320xi8>)
+    }
+  } else {
+    command.concurrent {
+      kernel.launch @hc_prefetch_weight[%warm](%down_weight, %sink) : [i1](view<3481600xi8>, buffer)
+      kernel.launch @hc_normalize[%enabled, %dot_rows](%tokens, %span, %residual, %gamma, %normalized) : [i1, index](index, buffer, buffer, view<4x2560xf32>, buffer)
+      kernel.launch @hc_normalize_inject[%floating_rows](%span, %residual, %gamma, %normalized, %injection_weight, %injection) : [index](buffer, buffer, view<4x2560xf32>, buffer, view<4x10240xf32>, buffer)
+      kernel.launch @hc_normalize_inject_int8[%integer_rows](%span, %residual, %gamma, %integer_normalized, %injection_weight, %injection, %quantized) : [index](buffer, buffer, view<4x2560xf32>, view<[%bound]x10240xbf16>, view<4x10240xf32>, buffer, view<[%tiles]x184320xi8>)
+    }
+  }
+  command.launch @flash_next_hc_mix_normalized[%dot_rows, %full_rows, %integer_rows, %half_rows, %scaled, %gamma, %down_weight, %up_weight, %injection_weight](%span, %normalized, %quantized, %injection, %mixed, %residual, %scales) : [index, index, index, index, i1, view<4x2560xf32>, view<3481600xi8>, view<3481600xi8>, view<4x10240xf32>](buffer, buffer, view<[%tiles]x184320xi8>, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+command.def public @flash_next_hc_combine_mix(%packet_count: index, %workload_count: index, %allow_quantized: i1, %gamma: view<4x2560xf32>, %down_weight: view<3481600xi8>, %up_weight: view<3481600xi8>, %injection_weight: view<4x10240xf32>) launch(%span: buffer, %residual: buffer, %projected: buffer, %previous_injection: buffer, %output: buffer, %injection: buffer, %mixed: buffer) {
+  %tokens = config.get @flash_next.token_count : index
+  %bound, %tiles, %packed_origin, %bytes = func.call pure @flash_next_hc_workspace(%tokens, %allow_quantized) : (index, i1) -> (index, index, offset, offset)
+  %normalized = buffer.alloca<global> align(256) %bytes : buffer
+  %origin = index.constant 0 : offset
+  %integer_normalized = buffer.view %normalized[%origin] : buffer -> view<[%bound]x10240xbf16>
+  %quantized = buffer.view %normalized[%packed_origin] : buffer -> view<[%tiles]x184320xi8>
+  %dot_rows, %full_rows, %integer_rows, %half_rows = func.call pure @flash_next_hc_projection_rows(%packet_count, %workload_count, %allow_quantized) : (index, index, i1) -> (index, index, index, index)
+  %floating_rows = index.add %full_rows, %half_rows : index
+  %staged, %wide_up, %wide_combine, %prefetch = func.call pure @flash_next_hc_decode_designs() : () -> (i1, i1, i1, i1)
+  %c0 = index.constant 0 : index
+  %decode = index.cmp ne, %dot_rows, %c0 : index
+  %warm = scalar.andi %prefetch, %decode : i1
+  %wide_rows = scf.select %wide_combine, %dot_rows, %c0 : index
+  %narrow_rows = scf.select %wide_combine, %c0, %dot_rows : index
+  %sink_bytes = index.constant 16 : offset
+  %sink = buffer.alloca<global> align(16) %sink_bytes : buffer
+  %scaled, %scale_bytes = func.call pure @flash_next_hc_scales(%tokens) : (index) -> (i1, offset)
+  %scales = buffer.alloca<global> align(256) %scale_bytes : buffer
+  scf.if %scaled {
+    command.concurrent {
+      kernel.launch @hc_prefetch_weight[%warm](%down_weight, %sink) : [i1](view<3481600xi8>, buffer)
+      kernel.launch @hc_combine_normalize_wide[%wide_rows](%span, %residual, %projected, %previous_injection, %gamma, %output, %normalized) : [index](buffer, buffer, buffer, buffer, view<4x2560xf32>, buffer, buffer)
+      kernel.launch @hc_combine_normalize[%narrow_rows](%span, %residual, %projected, %previous_injection, %gamma, %output, %normalized) : [index](buffer, buffer, buffer, buffer, view<4x2560xf32>, buffer, buffer)
+      kernel.launch @hc_combine_normalize_inject_scaled[%floating_rows](%span, %residual, %projected, %previous_injection, %gamma, %output, %scales, %injection_weight, %injection) : [index](buffer, buffer, buffer, buffer, view<4x2560xf32>, buffer, buffer, view<4x10240xf32>, buffer)
+      kernel.launch @hc_combine_normalize_inject_int8_scaled[%integer_rows](%span, %residual, %projected, %previous_injection, %gamma, %output, %scales, %injection_weight, %injection, %quantized) : [index](buffer, buffer, buffer, buffer, view<4x2560xf32>, buffer, buffer, view<4x10240xf32>, buffer, view<[%tiles]x184320xi8>)
+    }
+  } else {
+    command.concurrent {
+      kernel.launch @hc_prefetch_weight[%warm](%down_weight, %sink) : [i1](view<3481600xi8>, buffer)
+      kernel.launch @hc_combine_normalize_wide[%wide_rows](%span, %residual, %projected, %previous_injection, %gamma, %output, %normalized) : [index](buffer, buffer, buffer, buffer, view<4x2560xf32>, buffer, buffer)
+      kernel.launch @hc_combine_normalize[%narrow_rows](%span, %residual, %projected, %previous_injection, %gamma, %output, %normalized) : [index](buffer, buffer, buffer, buffer, view<4x2560xf32>, buffer, buffer)
+      kernel.launch @hc_combine_normalize_inject[%floating_rows](%span, %residual, %projected, %previous_injection, %gamma, %output, %normalized, %injection_weight, %injection) : [index](buffer, buffer, buffer, buffer, view<4x2560xf32>, buffer, buffer, view<4x10240xf32>, buffer)
+      kernel.launch @hc_combine_normalize_inject_int8[%integer_rows](%span, %residual, %projected, %previous_injection, %gamma, %output, %integer_normalized, %injection_weight, %injection, %quantized) : [index](buffer, buffer, buffer, buffer, view<4x2560xf32>, buffer, view<[%bound]x10240xbf16>, view<4x10240xf32>, buffer, view<[%tiles]x184320xi8>)
+    }
+  }
+  command.launch @flash_next_hc_mix_normalized[%dot_rows, %full_rows, %integer_rows, %half_rows, %scaled, %gamma, %down_weight, %up_weight, %injection_weight](%span, %normalized, %quantized, %injection, %mixed, %output, %scales) : [index, index, index, index, i1, view<4x2560xf32>, view<3481600xi8>, view<3481600xi8>, view<4x10240xf32>](buffer, buffer, view<[%tiles]x184320xi8>, buffer, buffer, buffer, buffer)
+  command.return
+}

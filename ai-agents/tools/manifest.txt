@@ -146,4 +146,15 @@ pmirror .config/systemd/user/wiki-sync.timer @fw13
 pmirror .local/lib/wiki-sync/wiki_sync.py @fw13
 pmirror .local/lib/wiki-sync/config.json @fw13
 pskill  tracks-tasks
+skill   loom
+skill   loom-setup
+skill   loom-benchmark
+skill   loom-demo-ui
+skill   loom-fleet
+skill   loom-kb
+skill   loom-migrate
+skill   loom-optimize
+skill   loom-port-image
+skill   loom-port-llm
+skill   loom-roofline
 skill   agent-asks

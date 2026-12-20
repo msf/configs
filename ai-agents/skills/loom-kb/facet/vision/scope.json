@@ -1,0 +1,36 @@
+{
+ "scope": "facet/vision",
+ "match": {
+  "has": [
+   "vision"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {},
+   "set": {
+    "vision.patch_gemm": true,
+    "vision.scale_reuse": true
+   },
+   "evidence": "Lane O of Granite Vision 5.0 (loom-skills#1711), DevLab Strix Halo: Granite encoder (640x480, 5 tiles) 1.06-1.5 s -> 0.20 s (kbench 46565556630, every kernel and the whole encoder vs NumPy / ref_vit PASS); image TTFT same runner shapes/chart/photo 1248/1907/1932 -> 439/592/583 ms, llama.cpp ROCm 667/980/985 (port A/B runs 46564220298, 46567993336); vision gate PASS. Other families, old vs new in one server (run 46564075674, before the WMMA attention): Qwen3.5-9B image TTFT -19/-17/-8 %, Qwen2.5-VL-7B -18/-18/-15 %, gemma4v tie; encoder tests PASS (qwen3vl, qwen2.5vl). Family A/B with all four (run 46568665675), image TTFT shapes/chart/photo: Qwen3.5-9B 918/1481/8970 -> 405/500/1122 ms, Qwen2.5-VL-7B 1151/2080/8062 -> 724/1348/3195, gemma-4-E4B 466/779/6641 -> 134/156/330, Muse-Glimmer-30B 6330/11638/43158 -> 3676/5775/12399; encoder tests PASS except Muse-Glimmer with the WMMA attention (its model node turns vision.attn.wmma off). Both pass the llama.cpp vision gate on every family checked (#1711 review bisect, DevLab runs 46578034704 / 46579019407: either alone PASSES on Qwen2.5-VL-7B). minicpmv4_7 (MiniCPM-V 4.7 1B, text arch qwen35, all four on by these rules; DevLab Strix Halo): whole encoder 640x480 (overview + 2 slices, 3248 patches) 98 ms with all four, each off alone: gemm.edge 454, attn.wmma 378, patch_gemm 161, scale_reuse 99 (all off 747; kbench 47287577100, every encoder variant vs ref_vit PASS); image TTFT shapes/chart/photo 157/148/235 ms vs llama.cpp ROCm b1397 209/198/293 on the same runner (run 47286374041); vision gate PASS 6/6 (run 47281449031)."
+  },
+  {
+   "when": {
+    "arch": [
+     "granite",
+     "qwen35",
+     "gemma4"
+    ]
+   },
+   "set": {
+    "vision.gemm.edge": true,
+    "vision.attn.wmma": true
+   },
+   "evidence": "Lane O of Granite Vision 5.0 (loom-skills#1711), DevLab Strix Halo: Granite encoder (640x480, 5 tiles) 1.06-1.5 s -> 0.20 s (kbench 46565556630, every kernel and the whole encoder vs NumPy / ref_vit PASS); image TTFT same runner shapes/chart/photo 1248/1907/1932 -> 439/592/583 ms, llama.cpp ROCm 667/980/985 (port A/B runs 46564220298, 46567993336); vision gate PASS. Other families, old vs new in one server (run 46564075674, before the WMMA attention): Qwen3.5-9B image TTFT -19/-17/-8 %, Qwen2.5-VL-7B -18/-18/-15 %, gemma4v tie; encoder tests PASS (qwen3vl, qwen2.5vl). Family A/B with all four (run 46568665675), image TTFT shapes/chart/photo: Qwen3.5-9B 918/1481/8970 -> 405/500/1122 ms, Qwen2.5-VL-7B 1151/2080/8062 -> 724/1348/3195, gemma-4-E4B 466/779/6641 -> 134/156/330, Muse-Glimmer-30B 6330/11638/43158 -> 3676/5775/12399; encoder tests PASS except Muse-Glimmer with the WMMA attention (its model node turns vision.attn.wmma off). Families with a passing llama.cpp vision gate with both on: granite (Granite Vision 5.0, run 46571183548), qwen35 (Qwen3.5-9B) and gemma4 (gemma-4-E4B) (run 46576260405). NOT on for qwen2vl: Qwen2.5-VL-7B's vision gate fails the 'text' image (token 41 outside llama.cpp's top-5, deterministic; the published card and all-off PASS) with either vision.gemm.edge or vision.attn.wmma alone (bisect runs 46578034704, 46579019407); not on for muse-glimmer (f16 attention misses the encoder test level, activations to |78|, run 46568665675) nor for families not gated yet (qwen3vl, qwen35moe). minicpmv4_7 (MiniCPM-V 4.7 1B, text arch qwen35, all four on by these rules; DevLab Strix Halo): whole encoder 640x480 (overview + 2 slices, 3248 patches) 98 ms with all four, each off alone: gemm.edge 454, attn.wmma 378, patch_gemm 161, scale_reuse 99 (all off 747; kbench 47287577100, every encoder variant vs ref_vit PASS); image TTFT shapes/chart/photo 157/148/235 ms vs llama.cpp ROCm b1397 209/198/293 on the same runner (run 47286374041); vision gate PASS 6/6 (run 47281449031)."
+  }
+ ],
+ "also": [
+  "arch/vision/porting.md"
+ ]
+}

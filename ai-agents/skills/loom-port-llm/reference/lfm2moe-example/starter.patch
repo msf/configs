@@ -1,0 +1,797 @@
+--- a/gen_llm.py
++++ b/gen_llm.py
+@@ -101,6 +101,11 @@
+ GELU = CFG.get("ffn_act") == "gelu"      # GEGLU FFN (gelu-tanh, llama.cpp LLM_FFN_GELU) instead of SwiGLU
+ RECUR = set(CFG.get("recurrent_layers", []))  # gated delta-net layers (hybrid models)
+ GDN = gdn_geometry(CFG) if RECUR else None
++SCONV = set(CFG.get("shortconv_layers", []))   # LFM2 short-conv layers (conv history in recurrent slots)
++NONATT = RECUR | SCONV
++MOE = CFG.get("moe")
++MOE_LAYERS = set(range(MOE["leading_dense"], CFG["layers"])) if MOE else set()
++OUT_NORM = CFG.get("output_norm_tensor", "output_norm.weight")
+ FFN_NORM = CFG.get("ffn_norm_tensor", "ffn_norm")
+ # The R9700 (gfx12) prefill stack of #656 is opt-in per model (llm_config rdna4_f16_ffn, or GEMM_F16O=swiglu): the f16-output
+ # swiglu group, the gen_flash2s.py flash-twin trims and the split-dims sliding twin; other packages keep the default twins.
+@@ -6156,7 +6161,7 @@
+ 
+ USED_MV = set()      # (fmt, K, swiglu, TG) default-row (R=16) decode matrix-vector kernels the model launches
+ USED_MV_R = set()    # (fmt, K, swiglu, R, TG) adaptive-row variants
+-NVAL = {"%nQH": QH, "%nQKV": (QH + 2 * KVH) * D, "%nH": H, "%nFF": FF, **({} if FF_UNIFORM else {f"%nFF{w}": w for w in set(FFL)}), "%nKV": KVH * D, "%nQ": QH * D, "%nQ2": 2 * QH * D, "%nFS": FS}
++NVAL = {"%nQH": QH, "%nQKV": (QH + 2 * KVH) * D, "%nH": H, "%nFF": FF, **({} if FF_UNIFORM else {f"%nFF{w}": w for w in set(FFL)}), "%nKV": KVH * D, "%nQ": QH * D, "%nQ2": 2 * QH * D, "%n3H": 3 * H}
+ NVAL.update({f"%nQ{h}": h * D for h in NARROW} | {f"%nQH{h}": h for h in NARROW})   # narrower layer_heads layers
+ if GDN:
+     NVAL.update({"%nC": GDN["C"], "%nVD": GDN["VD"], "%nHV": GDN["HV"]})
+@@ -7193,6 +7198,55 @@
+ 
+ 
+ MODEL_PARTS = {}   # model() records its pieces here for the speculative-decoding programs (draft/gen_draft.py)
++USED_MOE = set()     # (fmt, K, N, mode) expert matvec kernels
++MOE_R = int(os.environ.get("MOE_R", "8"))
++
++
++def sconv_layer(i, b, nm, sz, par):
++    """LFM2 short-conv token mixer: h -> in_proj (B|C|X) -> C * conv(B*X) -> o, then o16 for out_proj."""
++    K = CFG["shortconv"]["l_cache"]
++    if not any(r["name"] == "sconv" for r in MODEL_PARTS.setdefault("replay", [])):   # speculative verification
++        from gen_sconv import replay_spec
++        MODEL_PARTS["replay"].append(replay_spec(CFG))
++    P = [par("win", "shortconv.in_proj"), par("wout", "shortconv.out_proj"),
++         f'    %conv_{i} = command.parameter %weights, "{b}shortconv.conv.weight" : view<{H * K}xf32>\n']
++    return "".join(P + [
++        "  " + lin(fmt_of(nm("shortconv.in_proj")), "%h", "%s_h", f"%win_{i}", sz("shortconv.in_proj"), "%bcx", "%nH", "%n3H", H) + "\n",
++        f"""  kernel.launch @g_sc_conv[%t](%t, %spans, %layer_{i}, %metadata, %info, %origins, %arena, %bcx, %conv_{i}, %o) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<{H * K}xf32>, buffer)
++  kernel.launch @g_sc_commit[%spans](%t, %spans, %layer_{i}, %metadata, %origins, %arena, %bcx) : [index](index, index, index, buffer, buffer, buffer, buffer)
++  scf.if %gemm {{
++    kernel.launch @g_row_scale_f16[%t](%t, %nH, %o, %s_o, %o16) : [index](index, index, buffer, buffer, buffer)
++  }}
++""",
++        "  " + lin(fmt_of(nm("shortconv.out_proj")), "%o", "%s_o", f"%wout_{i}", sz("shortconv.out_proj"), "%y", "%nH", "%nH", H) + "\n"])
++
++
++def moe_layer(i, b, nm):
++    """Routed experts: router -> per-assignment gate/up (swiglu) and down matvecs -> weighted combine into y."""
++    E, KU, FE = MOE["experts"], MOE["used"], MOE["ffn"]
++    fg, fu, fd = fmt_of(b + "ffn_gate_exps.weight"), fmt_of(b + "ffn_up_exps.weight"), fmt_of(b + "ffn_down_exps.weight")
++    assert fg == fu
++    sg, sd = tensor_bytes(b + "ffn_gate_exps.weight"), tensor_bytes(b + "ffn_down_exps.weight")
++    USED_MOE.add((fg, H, FE, "gu")); USED_MOE.add((fd, FE, H, "dn"))
++    R = MOE_R
++    return f"""  %router_{i} = command.parameter %weights, "{b}ffn_gate_inp.weight" : view<{E * H}xf32>
++  %ebias_{i} = command.parameter %weights, "{b}exp_probs_b.bias" : view<{E}xf32>
++  %wge_{i} = command.parameter %weights, "{b}ffn_gate_exps.weight" : view<{sg}xi8>
++  %wue_{i} = command.parameter %weights, "{b}ffn_up_exps.weight" : view<{sg}xi8>
++  %wde_{i} = command.parameter %weights, "{b}ffn_down_exps.weight" : view<{sd}xi8>
++  kernel.launch @g_moe_route[%t](%t, %h, %router_{i}, %ebias_{i}, %ids, %wts) : [index](index, buffer, view<{E * H}xf32>, view<{E}xf32>, buffer, buffer)
++  scf.if %gemm {{
++    kernel.launch @g_moe_bucket[%t](%t, %max_tiles, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
++    kernel.launch @g_moe_ggu_{fg}_k{H}[%max_rows, %nFE](%max_rows, %nH, %nFE, %t, %tile_info, %rowmap, %h16, %s_h, %wge_{i}, %wue_{i}, %act_sorted) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sg}xi8>, view<{sg}xi8>, buffer)
++    kernel.launch @g_row_scale_f16[%max_rows](%max_rows, %nFE, %act_sorted, %s_rows, %act16) : [index](index, index, buffer, buffer, buffer)
++    kernel.launch @g_moe_gdn_{fd}_k{FE}[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wde_{i}, %ys_sorted) : [index, index](index, index, index, index, buffer, buffer, buffer, buffer, view<{sd}xi8>, buffer)
++    kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %y) : [index](index, index, buffer, buffer, buffer, buffer)
++  }} else {{
++    kernel.launch @g_moe_gu_{fg}_k{H}_r{R}[%nFE, %ta](%nFE, %ta, %ids, %h, %wge_{i}, %wue_{i}, %act) : [index, index](index, index, buffer, buffer, view<{sg}xi8>, view<{sg}xi8>, buffer)
++    kernel.launch @g_moe_dn_{fd}_k{FE}_r{R}[%nH, %ta](%nH, %ta, %ids, %act, %wde_{i}, %ys) : [index, index](index, index, buffer, buffer, view<{sd}xi8>, buffer)
++    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %y) : [index](index, buffer, buffer, buffer)
++  }}
++"""
+ 
+ 
+ def rope_bias(block, tag, ind="  "):
+@@ -7319,7 +7373,8 @@
+   %pml_size = index.scale %t, %pml_bytes : index, offset -> offset
+   %pacc = buffer.alloca<global> align(256) %pacc_size : buffer
+   %pml = buffer.alloca<global> align(256) %pml_size : buffer
+-  %gemm = index.cmp uge, %t, {"%c_never" if os.environ.get("NO_GEMM") else "%c64"} : index
++  %c_gemm_min = index.constant {int(os.environ.get("GEMM_MIN_TOKENS", "64"))} : index
++  %gemm = index.cmp uge, %t, {"%c_never" if os.environ.get("NO_GEMM") else "%c_gemm_min"} : index
+   %single = index.cmp eq, %t, %c1 : index
+   %big = index.cmp uge, %t, %c128 : index
+   %scale_entry = index.constant 8 : offset
+@@ -7375,14 +7430,51 @@
+                       "  %gqz_size = index.scale %t, %gqz_bytes : index, offset -> offset\n  %gqz = buffer.alloca<global> align(256) %gqz_size : buffer\n")
+     if not QK_NORM:
+         L_.append("  %no_norm = buffer.alloca<global> align(256) %row_bytes : buffer\n")
+-    if HCW:   # the residual streams: %x holds HC rows of H f32 per token (the head mixer's output, the MTP drafter's carried hidden)
+-        L_[0] = L_[0].replace("  %x = buffer.alloca<global> align(256) %x_size : buffer\n", "", 1)
+-        L_.append(HCW.prologue() + X_HC_ALLOCA)
+-    if MOE:   # its own part: the MTP drafter programs reuse the prologue (all parts but the last), MoE layer included
+-        L_.append("\n" + moe_alloc())
+-    if QSA:   # the QSA scratch (gen_qsa.buffers), in the prologue: the MTP programs allocate it too
+-        L_.append("  // QSA sparse attention scratch (gen_qsa.py)\n" + gen_qsa.buffers(QGEO, tp="%t", context="%context") + "\n")
+-    L_.append(f"""{"" if MOE else chr(10)}  kernel.launch @g_token_info[%t](%t, %spans, %metadata, %info) : [index](index, index, buffer, buffer)
++    if SCONV:
++        L_.append(f"  %n3H = index.constant {3 * H} : index\n  %bcx_bytes = index.constant {3 * H * 4} : offset\n  %bcx_size = index.scale %t, %bcx_bytes : index, offset -> offset\n"
++                  "  %bcx = buffer.alloca<global> align(256) %bcx_size : buffer\n")
++    if MOE:
++        KU, FE = MOE["used"], MOE["ffn"]
++        L_.append(f"""  %cKU = index.constant {KU} : index
++  %ta = index.mul %t, %cKU : index
++  %nFE = index.constant {FE} : index
++  %ids_bytes = index.constant {KU * 4} : offset
++  %ids_size = index.scale %t, %ids_bytes : index, offset -> offset
++  %ids = buffer.alloca<global> align(256) %ids_size : buffer
++  %wts = buffer.alloca<global> align(256) %ids_size : buffer
++  %act_bytes = index.constant {KU * FE * 4} : offset
++  %act_size = index.scale %t, %act_bytes : index, offset -> offset
++  %act = buffer.alloca<global> align(256) %act_size : buffer
++  %ys_bytes = index.constant {KU * H * 4} : offset
++  %ys_size = index.scale %t, %ys_bytes : index, offset -> offset
++  %ys = buffer.alloca<global> align(256) %ys_size : buffer
++  %c64m = index.constant 64 : index
++  %cEm = index.constant {MOE["experts"]} : index
++  %ta_tiles = index.div %ta, %c64m : index
++  %max_tiles = index.add %ta_tiles, %cEm : index
++  %max_rows = index.mul %max_tiles, %c64m : index
++  %b8 = index.constant 8 : offset
++  %b4 = index.constant 4 : offset
++  %ti_size = index.scale %max_tiles, %b8 : index, offset -> offset
++  %tile_info = buffer.alloca<global> align(256) %ti_size : buffer
++  %rm_size = index.scale %max_rows, %b4 : index, offset -> offset
++  %rowmap = buffer.alloca<global> align(256) %rm_size : buffer
++  %pos_size = index.scale %ta, %b4 : index, offset -> offset
++  %pos = buffer.alloca<global> align(256) %pos_size : buffer
++  %fe4 = index.constant {FE * 4} : offset
++  %fe2 = index.constant {FE * 2} : offset
++  %h4 = index.constant {H * 4} : offset
++  %as_size = index.scale %max_rows, %fe4 : index, offset -> offset
++  %act_sorted = buffer.alloca<global> align(256) %as_size : buffer
++  %a16_size = index.scale %max_rows, %fe2 : index, offset -> offset
++  %act16 = buffer.alloca<global> align(256) %a16_size : buffer
++  %sr_size = index.scale %max_rows, %b8 : index, offset -> offset
++  %s_rows = buffer.alloca<global> align(256) %sr_size : buffer
++  %yss_size = index.scale %max_rows, %h4 : index, offset -> offset
++  %ys_sorted = buffer.alloca<global> align(256) %yss_size : buffer
++""")
++    L_.append(f"""
++  kernel.launch @g_token_info[%t](%t, %spans, %metadata, %info) : [index](index, index, buffer, buffer)
+   %list_entry = index.constant 4 : offset
+   %list_size = index.scale %t, %list_entry : index, offset -> offset
+   %count_size = index.constant 256 : offset
+@@ -7395,10 +7487,11 @@
+ {qsa_epoch(2 * CFG.get("kv_layers", L)) if QSA else ""}  %embedding = command.parameter %weights, "token_embd.weight" : view<{esize}xi8>
+ """ + (HCW.embed(esize, VISION) if HCW else f"""  %first_norm = command.parameter %weights, "blk.0.attn_norm.weight" : view<{H}xf32>
+   kernel.launch @g_embed[%t](%t, %tokens{", %metadata, %info" if VISION else ""}, %embedding, %first_norm, %x, %h) : [index](index, buffer{", buffer, buffer" if VISION else ""}, view<{esize}xi8>, view<{H}xf32>, buffer, buffer)
+-  %output_norm = command.parameter %weights, "output_norm.weight" : view<{H}xf32>
++  %output_norm = command.parameter %weights, "{OUT_NORM}" : view<{H}xf32>
+ """))
+     gate0 = "%gate" if GATE else "%q"
+-    attn_ordinal = {i: n for n, i in enumerate(j for j in range(L) if j not in RECUR)}
++    attn_ordinal = {i: n for n, i in enumerate(j for j in range(L) if j not in NONATT)}
++    sconv_ordinal = {i: n for n, i in enumerate(sorted(SCONV))}
+     gdn_ordinal = {i: n for n, i in enumerate(sorted(RECUR))}
+     def hc_pre(i):
+         """Layer i's attention mixer: layer 0 reads the embedded streams; a PLE layer first joins the previous FFN output
+@@ -7444,9 +7537,7 @@
+         nq, nqh, qd = ("%nQ", "%nQH", QD) if LH[i] == QH else (f"%nQ{LH[i]}", f"%nQH{LH[i]}", LH[i] * D)
+         kind = kind_note or (" (gated delta-net)" if i in RECUR else (" (sliding)" if i in sliding else "") + (" (no RoPE)" if i in nope else ""))
+         T = [f"  // ---- layer {i}{kind}\n  scf.if %gemm {{\n    kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n  }}\n",
+-             f"  %layer_{i} = index.constant {attn_ordinal.get(i, gdn_ordinal.get(i)) if ordinal is None else ordinal} : index\n  %sliding_{i} = scalar.constant {1 if i in sliding else 0} : i32\n  %rope_{i} = scalar.constant {0 if i in nope else 1} : i32\n"]
+-        if HCW:   # hyper-connections: the attention mixer makes %h (and %h16) from the residual streams
+-            T[0] = hc_pre(i) + f"  // ---- layer {i}{kind}\n"
++             f"  %layer_{i} = index.constant {attn_ordinal.get(i, gdn_ordinal.get(i, sconv_ordinal.get(i))) if ordinal is None else ordinal} : index\n  %sliding_{i} = scalar.constant {1 if i in sliding else 0} : i32\n  %rope_{i} = scalar.constant {0 if i in nope else 1} : i32\n"]
+         if i not in MOE_LAYERS:
+             T += [par("w_gate", "ffn_gate"), par("w_up", "ffn_up"), par("w_down", "ffn_down")]
+         if not HCW:
+@@ -7455,27 +7546,31 @@
+             T.append(par("sinks", "attn_sinks", f"view<{QH}xf32>"))
+         if i in RECUR:
+             T.append(gdn_layer(i, b, nm, sz, par))
++        elif i in SCONV:
++            T.append(sconv_layer(i, b, nm, sz, par))
+         elif QKV_FUSED:
+             T += [par("wqkv", "attn_qkv"), par("wo", "attn_output")]
+         else:
+             T += [par("wq", "attn_q"), par("wk", "attn_k"), par("wv", "attn_v"), par("wo", "attn_output")]
+-        if i in RECUR:
++        if i in NONATT:
+             pass
+         elif GATE and not FUSED_Q:
+             T.append(par("wg", "attn_gate"))
+-        if QK_NORM and i not in RECUR:
++        if QK_NORM and i not in NONATT:
+             T += [par("q_norm", "attn_q_norm", f"view<{D}xf32>"), par("k_norm", "attn_k_norm", f"view<{D}xf32>")]
+-        bias_par, bias_args, bias_types = rope_bias(b, i, "    ") if i not in RECUR else ("", "", "")
++        bias_par, bias_args, bias_types = rope_bias(b, i, "    ") if i not in NONATT else ("", "", "")
+         T.append(bias_par)
+         if POST_NORM:
+             T += [par("post_attn", "post_attention_norm", f"view<{H}xf32>"), par("post_ffn", "post_ffw_norm", f"view<{H}xf32>")]
+-        if FUSED_Q and i not in RECUR:
++        if i in NONATT:
++            pass
++        elif FUSED_Q:
+             T.append("  " + lin(fmt_of(nm("attn_q")), "%h", "%s_h", f"%wq_{i}", sz("attn_q"), "%qg", "%nH", "%nQ2", H) + "\n")
+             T.append("  kernel.launch @g_split_qgate[%t](%t, %qg, %q, %gate) : [index](index, buffer, buffer, buffer)\n")
+         # same format and size: one dual-weight launch at 8/16 tokens (PAIR_PROJ)
+         same = lambda a, b: fmt_of(nm(a)) == fmt_of(nm(b)) and sz(a) == sz(b)
+-        qg = GATE and not FUSED_Q and not HEAD_GATE and not QKV_FUSED and i not in RECUR and same("attn_q", "attn_gate") and PAIR_PROJ in ("1", "qg")
+-        if i in RECUR or FUSED_Q:
++        qg = GATE and not FUSED_Q and not HEAD_GATE and not QKV_FUSED and i not in NONATT and same("attn_q", "attn_gate") and PAIR_PROJ in ("1", "qg")
++        if i in NONATT or FUSED_Q:
+             pass
+         elif QKV_FUSED:
+             T.append("  " + lin(fmt_of(nm("attn_qkv")), "%h", "%s_h", f"%wqkv_{i}", sz("attn_qkv"), "%qkv", "%nH", "%nQKV", H) + "\n")
+@@ -7484,22 +7579,22 @@
+             T.append("  " + lin2(fmt_of(nm("attn_q")), "%h", "%s_h", f"%wq_{i}", f"%wg_{i}", sz("attn_q"), "%q", "%gate", "%nH", "%nQ", H) + "\n")
+         else:
+             T.append("  " + lin(fmt_of(nm("attn_q")), "%h", "%s_h", f"%wq_{i}", sz("attn_q"), "%q", "%nH", nq, H) + "\n")
+-        if i in RECUR or QKV_FUSED:
++        if i in NONATT or QKV_FUSED:
+           pass
+         elif same("attn_k", "attn_v") and PAIR_PROJ in ("1", "kv"):
+           T.append("  " + lin2(fmt_of(nm("attn_k")), "%h", "%s_h", f"%wk_{i}", f"%wv_{i}", sz("attn_k"), "%k", "%v", "%nH", "%nKV", H) + "\n")
+         else:
+           T.append("  " + lin(fmt_of(nm("attn_k")), "%h", "%s_h", f"%wk_{i}", sz("attn_k"), "%k", "%nH", "%nKV", H) + "\n")
+           T.append("  " + lin(fmt_of(nm("attn_v")), "%h", "%s_h", f"%wv_{i}", sz("attn_v"), "%v", "%nH", "%nKV", H) + "\n")
+-        if HEAD_GATE and i not in RECUR:   # one logit per query head (n = QH: always the matvec kernels)
++        if HEAD_GATE and i not in NONATT:   # one logit per query head (n = QH: always the matvec kernels)
+             T.append("  " + lin_mv(fmt_of(nm("attn_gate")), "%h", f"%wg_{i}", sz("attn_gate"), "%gh", nqh, H) + "\n")
+             T.append("  kernel.launch @g_gate_heads[%t](%t, %gh, %gate) : [index](index, buffer, buffer)\n")
+-        elif GATE and not FUSED_Q and i not in RECUR and not qg:
++        elif GATE and not FUSED_Q and i not in NONATT and not qg:
+             T.append("  " + lin(fmt_of(nm("attn_gate")), "%h", "%s_h", f"%wg_{i}", sz("attn_gate"), "%gate", "%nH", "%nQ", H) + "\n")
+         qn, kn = (f"%q_norm_{i}", f"%k_norm_{i}") if QK_NORM else ("%no_norm", "%no_norm")
+         gate, gty = (f"%sinks_{i}", f"view<{QH}xf32>") if SINKS else (gate0, "buffer")
+         nty = f"view<{D}xf32>" if QK_NORM else "buffer"
+-        if i not in RECUR:
++        if i not in NONATT:
+           rope_k = "g_qk_rope_store_swa" if SWA_ROPE and i in sliding else "g_qk_rope_store"
+           T.append(f"""  kernel.launch @{rope_k}[%t](%t, %layer_{i}, %rope_{i}, %context, %pool, %q, %k, %v, {qn}, {kn}, %info, %origins, %arena{", %metadata, %tokens" if MROPE else ""}{bias_args}) : [index](index, index, i32, index, index, buffer, buffer, buffer, {nty}, {nty}, buffer, buffer, buffer{", buffer, buffer" if MROPE else ""}{bias_types})
+   scf.if %gemm {{
+@@ -7517,7 +7612,7 @@
+ 
+         if i in QSA_SLOT or (i >= L and QSA_MTP):
+             T[-1] = qsa_layer(i, T[-1], gate)
+-        if i not in RECUR:
++        if i not in NONATT:
+           T.append("  " + lin(fmt_of(nm("attn_output")), "%o", "%s_o", f"%wo_{i}", sz("attn_output"), "%y", nq, "%nH", qd) + "\n")
+           if OUT_BIAS:   # attention output projection bias (gpt-oss attn_output.bias)
+             T.append(f'  %bo_{i} = command.parameter %weights, "{b}attn_output.bias" : view<{H}xf32>\n'
+@@ -7529,7 +7624,7 @@
+             T.append(f"  kernel.launch @g_post_add_norm[%t](%t, %y, {pa}, %x, %ffn_norm_{i}, %h) : [index](index, buffer, view<{H}xf32>, buffer, view<{H}xf32>, buffer)\n")
+             T.append(f"  scf.if %gemm {{\n    kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, buffer, buffer, buffer)\n  }}\n")
+         if i in MOE_LAYERS:
+-          T.append(moe_layer(i, b, nm, sz, par))
++            T.append(moe_layer(i, b, nm))
+         else:
+           fg, fu = fmt_of(nm("ffn_gate")), fmt_of(nm("ffn_up"))
+           if fg == fu:
+@@ -7847,13 +7942,30 @@
+         parts.append(spec_kernels)
+     if MIXED_FFN:   # GEGLU: gelu(gate) * up, on 4-value groups (bounds provable without the launch: kernel-testable)
+         parts.append(gelu_vectors(geglu_mul()) if GELU else SILU_MUL)
++    if SCONV:
++        from gen_sconv import sconv_kernels
++        parts.append(sconv_kernels(CFG, with_slot=not RECUR))
+     if OUT_BIAS:
+         parts.append(BIAS_ADD)
+     if MOE:
++        import gen_moe_lfm as GM
++        parts.append(GM.route(H, MOE["experts"], MOE["used"], MOE["gating"], MOE["norm_weights"], MOE["probs_bias"]))
++        for fmt, K, N, mode in sorted(USED_MOE):
++            parts.append(GM.expert_mv(fmt, K, N, MOE["experts"], MOE["used"], MOE_R, mode))
++        parts.append(GM.combine(H, MOE["used"]))
++        parts.append(GM.bucket(MOE["experts"], MOE["used"]))
++        parts.append(GM.combine_sorted(H, MOE["used"]))
+         import importlib.util
+         _spec = importlib.util.spec_from_file_location("gen_gemm_mod", os.path.join(here, "gen_gemm.py"))
+         _gg = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(_gg)
+-        parts.append(moe_kernels(ROW_SCALE, _gg.gemm))
++        for fmt, K, N, mode in sorted(USED_MOE):
++            _txt = GM.grouped_gemm(fmt, "swiglu" if mode == "gu" else "store", N, K, MOE["experts"], MOE["used"], _gg.gemm)
++            if os.environ.get("MOE_N_FASTEST", "1") not in ("", "0") and (mode in os.environ.get("MOE_N_FASTEST_MODES", "gu,dn").split(",")):
++                # output-column tiles fastest: consecutive workgroups share one expert row tile (A and that expert's weights in L2)
++                _a, _b = "workgroups(%row_tiles, %out_tiles, %c1)", "  %row_group_id = kernel.workgroup.id<x> : index\n  %out_group_id = kernel.workgroup.id<y> : index"
++                assert _a in _txt and _b in _txt, "grouped gemm text changed"
++                _txt = _txt.replace(_a, "workgroups(%out_tiles, %row_tiles, %c1)").replace(_b, "  %row_group_id = kernel.workgroup.id<y> : index\n  %out_group_id = kernel.workgroup.id<x> : index")
++            parts.append(_txt)
+     _ug = {f: set(m) for f, m in USED_GEMM.items()}
+     _acc256 = []
+     if resid_epi_on():   # the output GEMMs' accumulate kernels (256 rows only unless acc was already in use)
+--- a/inspect_gguf.py
++++ b/inspect_gguf.py
+@@ -313,45 +313,29 @@
+                 "gemma4": {"gating": 1, "norm_weights": True}, "mellum": {"gating": 1, "norm_weights": True},
+                 # gpt-oss: SOFTMAX_WEIGHT (top-k of the biased logits, softmax over the k), LLM_FFN_SWIGLU_OAI_MOE
+                 "gpt-oss": {"gating": 3, "norm_weights": False, "act": "swiglu_oai", "swiglu_alpha": 1.702, "swiglu_limit": 7.0}}
++# LFM2 / LFM2-MoE: short-conv layers (head_count_kv == 0) carry a conv history instead of KV;
++# MoE FFN (sigmoid router + expert bias, normalized top-k weights) after the leading dense layers;
++# the final norm is token_embd_norm.
++if arch in ("lfm2", "lfm2moe", "lfm3"):
++    cfg["shortconv_layers"] = [i for i in range(L) if isinstance(kv, list) and kv[i] == 0]
++    cfg["shortconv"] = {"l_cache": A("shortconv.l_cache", 3)}
++    cfg["kv_layers"] = L - len(cfg["shortconv_layers"])
++    if "token_embd_norm.weight" in tensors:
++        cfg["output_norm_tensor"] = "token_embd_norm.weight"
++    print(f"{arch}: {len(cfg['shortconv_layers'])} short-conv layers + {cfg['kv_layers']} attention layers")
++# LFM3 (llama.cpp src/models/lfm3.cpp) over LFM2: a kernel-7 short conv (shortconv.l_cache) and sandwich norms
++# (post_attention_norm, post_ffw_norm) at the model's rms eps; its per-head gate and sliding-layer rope base are the
++# starter's (attn_gate "per_head", rope_theta_swa).
++if arch == "lfm3" and cfg["post_norms"]:
++    cfg["post_norm_eps"] = cfg["rms_eps"]
+ if A("expert_count"):
+-    d = MOE_DEFAULTS.get(arch, {})
+     cfg["moe"] = {"experts": A("expert_count"), "used": A("expert_used_count"), "ffn": A("expert_feed_forward_length"),
+-                  "leading_dense": A("leading_dense_block_count", 0), "gating": A("expert_gating_func", d.get("gating", 1)),
+-                  "norm_weights": bool(A("expert_weights_norm", d.get("norm_weights", False))),
+-                  "scale": A("expert_weights_scale", 1.0) or 1.0,
++                  "leading_dense": A("leading_dense_block_count", 0), "gating": A("expert_gating_func", 1),
++                  "norm_weights": bool(A("expert_weights_norm", arch in ("lfm2moe",))),
+                   "probs_bias": any(k.endswith("exp_probs_b.bias") for k in tensors)}
+-    cfg["moe"].update({k: v for k, v in d.items() if k in ("act", "swiglu_alpha", "swiglu_limit")})
+-    _ld = cfg["moe"]["leading_dense"]
+-    if f"blk.{_ld}.ffn_gate_inp.bias" in tensors:   # the router's own bias, added to its logits (gen_moe gating 3)
+-        cfg["moe"]["router_bias"] = True
+-    if all(f"blk.{_ld}.ffn_{p}_exps.bias" in tensors for p in ("gate", "up", "down")):   # per-expert output biases
+-        cfg["moe"]["expert_bias"] = True
+-    if (cfg["moe"].get("router_bias") and cfg["moe"]["gating"] != 3) or (any(f"blk.{_ld}.ffn_{p}_exps.bias" in tensors for p in ("gate", "up", "down"))
+-                                                                          and not cfg["moe"].get("expert_bias")):
+-        print("WARNING: unsupported MoE biases: a router bias is wired for gating 3 only, expert biases need all of gate/up/down")
+-    sh = next((v for k, v in tensors.items() if k.endswith("ffn_gate_shexp.weight")), None)
+-    if sh:
+-        cfg["moe"]["shared_ffn"] = sh["shape"][1]
+-        if any(k.endswith("ffn_gate_inp_shexp.weight") for k in tensors):
+-            cfg["moe"]["shared_gate"] = True
+-    if any(k.endswith("ffn_gate_up_exps.weight") for k in tensors):
+-        # one tensor per layer: each expert's gate rows, then its up rows (llama.cpp build_moe_ffn gate_up_exps)
+-        cfg["moe"]["gate_up_fused"] = True
+-    if any(k.endswith("ffn_down_exps.scale") for k in tensors):   # per-expert output scale (build_moe_ffn down_exps_s)
+-        cfg["moe"]["down_scale"] = True
+-    if cfg["ffn"] is None:   # no dense FFN layer: the FFN buffers hold the shared experts (or one expert row)
+-        cfg["ffn"] = cfg["moe"].get("shared_ffn") or cfg["moe"]["ffn"]
+     print("moe:", cfg["moe"])
+-    import gen_moe   # the expert kernels' formats (gen_moe.FMT)
+-    exps = lambda layers: {tensors[f"blk.{i}.ffn_{p}_exps.weight"]["type"] for i in layers for p in ("gate", "up", "gate_up", "down")
+-                           if f"blk.{i}.ffn_{p}_exps.weight" in tensors}
+-    bad = exps(range(cfg["moe"]["leading_dense"], L)) - set(gen_moe.FMT)
+-    if bad:
+-        print("WARNING: no kernels for", sorted(bad), "- the MoE expert kernels (gen_moe.py) decode", sorted(gen_moe.FMT))
+-    if cfg.get("mtp") and exps(cfg["mtp"]["layers"]) - set(gen_moe.FMT):
+-        print(f"NOTE: the MTP block's experts are {sorted(exps(cfg['mtp']['layers']))}, which the MoE expert kernels don't decode: "
+-              "MTP drafting is left out (DFlash and n-gram drafting are still candidates)")
+-        del cfg["mtp"]
++
++
+ def generation_block(tpl):
+     """Text the template emits for add_generation_prompt (what decides thinking mode)."""
+     i = tpl.rfind("add_generation_prompt")
+--- a/make_kernel_tests.py
++++ b/make_kernel_tests.py
+@@ -225,10 +225,10 @@
+ # 2. matvec per (tensor) for t=1 and t=4 variants
+ seen = set(); todo = []
+ VD = cfg["gdn"]["inner"] if cfg.get("gdn") else 0
+-for li in KT_LAYERS:
+-    for nm_, K in [("attn_q", H), ("attn_k", H), ("attn_v", H), ("ffn_down", layer_ffn(li)), ("attn_output", layer_heads(li) * D), ("ffn_gate", H),
++for li in range(cfg["layers"]):
++    for nm_, K in [("attn_q", H), ("attn_k", H), ("attn_v", H), ("ffn_down", cfg["ffn"][li] if isinstance(cfg["ffn"], list) else cfg["ffn"]), ("attn_output", (cfg.get("layer_heads") or [QH] * cfg["layers"])[li] * D),
+                    ("attn_qkv", H), ("attn_gate", H), ("ssm_alpha", H), ("ssm_out", VD),
+-                   ("ffn_gate_shexp", H), ("ffn_down_shexp", (cfg.get("moe") or {}).get("shared_ffn", 0)), ("nextn.eh_proj", 2 * H)]:
++                   ("shortconv.in_proj", H), ("shortconv.out_proj", H), ("ffn_gate", H)]:
+         name = f"blk.{li}.{nm_}.weight"
+         if name not in T:
+             continue
+@@ -514,7 +514,7 @@
+ """)
+ # 3. qk norm + rope on q (live = 0: no KV store)
+ t = 4; pos = np.array([0, 1, 7, 300])
+-A0 = next(i for i in range(cfg["layers"]) if i not in set(cfg.get("recurrent_layers", [])))
++A0 = next(i for i in range(cfg["layers"]) if i not in set(cfg.get("recurrent_layers", []) + cfg.get("shortconv_layers", [])))
+ RD = cfg.get("rope_dims") or D
+ qn = deq(f"blk.{A0}.attn_q_norm.weight") if cfg["qk_norm"] else np.ones(D, np.float32)
+ kn = deq(f"blk.{A0}.attn_k_norm.weight") if cfg["qk_norm"] else np.ones(D, np.float32)
+@@ -3627,334 +3627,103 @@
+     cases += [invariance_case(s, st) for s in ((0, 1) if WIN else (0,)) for st in (5, 0, 'zero')]
+     cases += [order_case(s) for s in ((0, 1) if WIN else (0,))]
+ 
+-# 6. MoE (gen_moe.py) on real tensors, one layer per expert-down format: the decode chain (router -> top-k ->
+-# gate/up -> down -> combine, plus the prefill router with padding tokens) and the prefill chain (prefill router ->
+-# bucket by expert -> grouped WMMA gate/up GEMM -> tile row scale -> grouped down GEMM -> combine of the sorted rows),
+-# both with the shared experts' output already in y (scaled by the Qwen shared-expert gate when the model has one).
+-if cfg.get("moe") and os.environ.get("MOE_TESTS", "1") == "1":
+-    M = cfg["moe"]; E_, KU, FE = M["experts"], M["used"], M["ffn"]; R = int(os.environ["MOE_R"]) if os.environ.get("MOE_R") else 8   # gen_llm._moe_rows_per_workgroup's rule:
+-    while not os.environ.get("MOE_R") and R > 2 and KU * FE // R < 3000 and FE % (R // 2) == 0 and H % (R // 2) == 0:
+-        R //= 2
+-    SHG, ACC = bool(M.get("shared_gate")), bool(M.get("shared_ffn"))
+-    # Gemma 4: gate and up fused in one tensor (each expert's gate rows, then its up rows), GEGLU, and a per-expert
+-    # output scale folded into the combine weights (g_moe_wscale, gemma4 example)
+-    FUSED, DSC = bool(M.get("gate_up_fused")), bool(M.get("down_scale"))
+-    GN, UN = ("ffn_gate_up_exps.weight",) * 2 if FUSED else ("ffn_gate_exps.weight", "ffn_up_exps.weight")
++# 5. LFM2 short-conv chain: a 5-token span at position 3 continuing the reader slot's conv history
++if cfg.get("shortconv_layers"):
++    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++    from gen_sconv import sconv_geometry
++    G = sconv_geometry(cfg); K, LB = G["K"], G["layer_bytes"]
++    li = cfg["shortconv_layers"][0]; b = f"blk.{li}."
++    conv_w = deq(b + "shortconv.conv.weight").reshape(H, K).astype(np.float32)
++    t, p0 = 5, 3
++    bcx = rng.standard_normal((t, 3, H)).astype(np.float32); hist0 = rng.standard_normal((K - 1, H)).astype(np.float32)
++    bx = bcx[:, 0] * bcx[:, 2]
++    full = np.concatenate([hist0, bx], 0)
++    conv = np.stack([(full[i:i + K] * conv_w.T).sum(0) for i in range(t)])
++    y = bcx[:, 1] * conv; hist1 = full[-(K - 1):]
++    arena = np.zeros(2 * LB // 4, np.float32); arena[:(K - 1) * H] = hist0.reshape(-1)
++    expect = arena.copy(); expect[LB // 4:LB // 4 + (K - 1) * H] = hist1.reshape(-1)
++    meta = np.zeros(4 + 9, np.int32); meta[0] = 1; meta[4 + 0] = t; meta[4 + 1] = p0
++    origins = np.zeros(5, np.int64); origins[0] = 0; origins[1] = LB; origins[3] = p0
++    info = np.zeros((t, 4), np.int32); info[:, 1] = p0 + np.arange(t); info[:, 2] = 1
++    for n, a in [("s_meta", meta), ("s_orig", origins.view(np.int32)), ("s_info", info), ("s_arena", arena), ("s_expect", expect),
++                 ("s_bcx", bcx.reshape(t, 3 * H)), ("s_w", conv_w.reshape(-1)), ("s_y", y.astype(np.float32))]:
++        save(n, a)
++    AT = f"tensor<{2 * LB // 4}xf32>"
++    cases.append(f"""check.case public @shortconv_chain {{
++  %t = check.literal value({t}) : index
++  %spans = check.literal value(1) : index
++  %layer = check.literal value(0) : index
++  %meta = check.file.read.npy path("s_meta.npy") : tensor<13xi32>
++  %orig = check.file.read.npy path("s_orig.npy") : tensor<10xi32>
++  %info = check.file.read.npy path("s_info.npy") : tensor<{t}x4xi32>
++  %arena = check.file.read.npy path("s_arena.npy") : {AT}
++  %expect = check.file.read.npy path("s_expect.npy") : {AT}
++  %bcx = check.file.read.npy path("s_bcx.npy") : tensor<{t}x{3 * H}xf32>
++  %w = check.file.read.npy path("s_w.npy") : tensor<{H * K}xf32>
++  %ey = check.file.read.npy path("s_y.npy") : tensor<{t}x{H}xf32>
++  %y = check.generate.fill value(0.0) : tensor<{t}x{H}xf32>
++  kernel.launch @g_sc_conv[%t](%t, %spans, %layer, %meta, %info, %orig, %arena, %bcx, %w, %y) : [index](index, index, index, tensor<13xi32>, tensor<{t}x4xi32>, tensor<10xi32>, {AT}, tensor<{t}x{3 * H}xf32>, tensor<{H * K}xf32>, tensor<{t}x{H}xf32>)
++  kernel.launch @g_sc_commit[%spans](%t, %spans, %layer, %meta, %orig, %arena, %bcx) : [index](index, index, index, tensor<13xi32>, tensor<10xi32>, {AT}, tensor<{t}x{3 * H}xf32>)
++  check.expect.close actual(%y) expected(%ey) atol(1.0e-4) rtol(1.0e-3) nan(different) : tensor<{t}x{H}xf32>
++  check.expect.close actual(%arena) expected(%expect) atol(1.0e-5) rtol(1.0e-4) nan(different) : {AT}
++  check.return
++}}
++""")
++# 6. MoE chain on real tensors (one Q4_K-down and one Q6_K-down layer): router -> top-k -> gate/up -> down -> combine
++if cfg.get("moe"):
++    M = cfg["moe"]; E_, KU, FE = M["experts"], M["used"], M["ffn"]; R = int(os.environ.get("MOE_R", "8"))
+     def deq3(name):
+         tt = T[name]; return dequantize(np.asarray(tt.data), tt.tensor_type).reshape(E_, int(tt.shape[1]), int(tt.shape[0]))
+-    def f32w(name):   # f32 or bf16 tensor -> (f32 values, the raw array the kernel reads)
+-        tt = T[name]; bf = tt.tensor_type.name == "BF16"
+-        if (not bf and name.endswith("ffn_gate_inp.weight") and len(tt.shape) == 2
+-                and os.environ.get("MOE_ROUTE_BF16", "0").strip().lower() not in ("", "0", "false", "no", "off")):
+-            # choice moe.route.bf16_copy: the package reads the router's BF16 copy (prep f32e -> bf16_copy, round to nearest even)
+-            u = np.asarray(tt.data, np.float32).reshape(-1).view(np.uint32)
+-            h = ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype(np.uint16)
+-            return (h.astype(np.uint32) << 16).view(np.float32), h.view(np.int8)
+-        v = (np.asarray(tt.data).view(np.uint16).astype(np.uint32) << 16).view(np.float32) if bf else np.asarray(tt.data, np.float32)
+-        return v.reshape(-1), (np.asarray(tt.data).view(np.int8).reshape(-1) if bf else v.reshape(-1).astype(np.float32))
+-    def route_ref(hx, Wr, bias):
+-        logit = hx.astype(np.float64) @ Wr.T.astype(np.float64)
+-        if M["gating"] == 3:   # SOFTMAX_WEIGHT: the router bias is part of the logits; weights = softmax over the k picked
+-            logit = logit + bias; prob = logit
+-        elif M["gating"] == 2:
+-            prob = 1 / (1 + np.exp(-logit))
+-        else:
+-            ex = np.exp(logit - logit.max(-1, keepdims=True)); prob = ex / ex.sum(-1, keepdims=True)
+-        sel = prob + (bias if M["gating"] != 3 else 0)
+-        ids = np.argsort(-sel, -1, kind="stable")[:, :KU].astype(np.int32)
+-        wts = np.take_along_axis(prob, ids, -1)
+-        if M["gating"] == 3:
+-            wts = np.exp(wts - wts.max(-1, keepdims=True)); wts = wts / wts.sum(-1, keepdims=True)
+-        if M["norm_weights"]:
+-            wts = wts / np.maximum(wts.sum(-1, keepdims=True), 6.103515625e-05)
+-        wts = wts * M.get("scale", 1.0)
+-        ss = np.sort(sel, -1)[:, ::-1]
+-        rel = (ss[:, KU - 1] - ss[:, KU]) / np.maximum(np.abs(ss[:, KU - 1]), 1e-30)   # k-th vs (k+1)-th, relative
+-        return ids, wts, rel
+-    def clear_tokens(t):
+-        """t random rows whose k-th and (k+1)-th scores differ by > 0.2 %: f32 kernels pick the same experts as the
+-        f64 reference (softmax over 256 experts leaves near-ties in many random rows)."""
+-        hx = rng.standard_normal((40 * t, H)).astype(np.float32)
+-        _, _, rel = route_ref(hx, Wr, bias)
+-        keep = np.flatnonzero(rel > 2e-3)[:t]
+-        assert len(keep) == t, f"only {len(keep)} of {40 * t} random rows have a clear top-{KU}"
+-        return hx[keep]
+-    EB = bool(M.get("expert_bias")); OAI = M.get("act") == "swiglu_oai"
+-    def f16_rows(x):   # g_row_scale_f16: each row scaled by a power of two into F16 range, rounded to F16, scaled back
+-        e = np.clip(np.frexp(np.abs(x).max(-1, keepdims=True))[1] - 1 - 13, 0, 100).astype(np.float64)
+-        return (x * 2.0 ** -e).astype(np.float16).astype(np.float64) * 2.0 ** e
+-    def experts_ref(hx, ids, wts, Wg, Wu, Wd, bg=None, bu=None, bd=None, f16=False, q8=False):
+-        """f16: the prefill GEMMs' activation precision (hidden rows and expert activations rounded to F16 by the row
+-        scale kernels), so the reference differs from the kernels only by summation order, not by the rounding the
+-        design chooses (a cancelling sum of large expert outputs otherwise shows that rounding as an error)."""
+-        y = np.zeros((len(hx), H))
+-        if f16: hx = f16_rows(hx.astype(np.float64))
+-        if q8: hx = q8_ref(hx.astype(np.float32)).astype(np.float64)   # int8 expert matvecs (gen_llm MOE_Q8): h and the gate/up output are Q8_1-rounded
+-        for i in range(len(hx)):
+-            for k in range(KU):
+-                e = ids[i, k]; g = Wg[e] @ hx[i]; u = Wu[e] @ hx[i]
+-                if EB: g, u = g + bg[e], u + bu[e]
+-                if OAI:   # ggml_swiglu_oai: x = min(g, limit), y = clamp(u, -limit, limit), x sigmoid(alpha x) (y + 1)
+-                    lim, al = M.get("swiglu_limit", 7.0), M.get("swiglu_alpha", 1.702)
+-                    xg = np.minimum(g, lim); a = xg / (1 + np.exp(-al * xg)) * (np.clip(u, -lim, lim) + 1)
+-                else:
+-                    a = ffn_act(g) * u
+-                if f16: a = f16_rows(a)
+-                if q8: a = q8_ref(a.astype(np.float32)[None])[0].astype(np.float64)
+-                y[i] += wts[i, k] * (Wd[e] @ a + (bd[e] if EB else 0))
+-        return y
+     done = set()
+     for li in range(M["leading_dense"], cfg["layers"]):
+-        b = f"blk.{li}."; fd = T[b + "ffn_down_exps.weight"].tensor_type.name.lower(); fg = T[b + GN].tensor_type.name.lower()
+-        fu = T[b + UN].tensor_type.name.lower(); gun = (fg if fg == fu else f"{fg}_{fu}") + ("_fused" if FUSED else "")   # gate+up formats (gen_moe)
+-        if (fd, gun) in done: continue
+-        done.add((fd, gun))
+-        MQ = (ACT_Q8 and os.environ.get("MOE_Q8", "1") == "1" and fg == fu and fg in IQ_FMTS and fd in IQ_FMTS
+-              and H // 32 <= 1024 and FE // 32 <= 1024 and not EB)   # gen_llm.moe_iq
+-        # gen_llm.moe_iq also needs the router input as the experts' input (gemma4's experts read %h2): the package says which it built
+-        MQ = MQ and (_pkg_llm_text() is None or f'"g_moe_gu_{gun}_q8_k{H}_' in _pkg_llm_text())
+-        Wr, wr_raw = f32w(b + "ffn_gate_inp.weight"); Wr = Wr.reshape(E_, H)
+-        bias = (np.asarray(T[b + "exp_probs_b.bias"].data, np.float32) if M["probs_bias"] else
+-                np.asarray(T[b + "ffn_gate_inp.bias"].data, np.float32) if M.get("router_bias") else np.zeros(E_, np.float32))
+-        ebias = {p: np.asarray(T[f"{b}ffn_{p}_exps.bias"].data, np.float32).reshape(E_, -1) for p in ("gate", "up", "down")} if EB else {}
+-        Wg, Wu, Wd = deq3(b + GN), deq3(b + UN), deq3(b + "ffn_down_exps.weight")
+-        if FUSED:
+-            Wg, Wu = Wg[:, :FE], Wu[:, FE:]
+-        dsc = np.asarray(T[b + "ffn_down_exps.scale"].data, np.float32).reshape(-1) if DSC else np.ones(E_, np.float32)
+-        if SHG:
+-            Wsg, wsg_raw = f32w(b + "ffn_gate_inp_shexp.weight"); sty = T[b + "ffn_gate_inp_shexp.weight"].tensor_type.name.lower()
++        b = f"blk.{li}."; fd = T[b + "ffn_down_exps.weight"].tensor_type.name.lower(); fg = T[b + "ffn_gate_exps.weight"].tensor_type.name.lower()
++        if fd in done: continue
++        done.add(fd)
++        t = 3
++        hx = rng.standard_normal((t, H)).astype(np.float32)
++        Wr = np.asarray(T[b + "ffn_gate_inp.weight"].data, np.float32).reshape(E_, H); bias = np.asarray(T[b + "exp_probs_b.bias"].data, np.float32)
++        logit = hx.astype(np.float64) @ Wr.T.astype(np.float64); prob = 1 / (1 + np.exp(-logit)); sel = prob + bias
++        ids = np.argsort(-sel, -1, kind="stable")[:, :KU].astype(np.int32)
++        wts = np.take_along_axis(prob, ids, -1); wts = wts / np.maximum(wts.sum(-1, keepdims=True), 6.103515625e-05)
++        Wg, Wu, Wd = deq3(b + "ffn_gate_exps.weight"), deq3(b + "ffn_up_exps.weight"), deq3(b + "ffn_down_exps.weight")
++        yref = np.zeros((t, H))
++        for i in range(t):
++            for k in range(KU):
++                e = ids[i, k]; g = Wg[e] @ hx[i]; u = Wu[e] @ hx[i]; a = g / (1 + np.exp(-g)) * u
++                yref[i] += wts[i, k] * (Wd[e] @ a)
+         tag = f"m{li}"
+-        for n, a in ([(tag + "_wr", wr_raw), (tag + "_b", bias), (tag + "_wg", raw(b + GN)),
+-                      (tag + "_wu", raw(b + UN)), (tag + "_wd", raw(b + "ffn_down_exps.weight"))] + ([(tag + "_wsg", wsg_raw)] if SHG else [])
+-                     + ([(tag + "_dsc", dsc)] if DSC else []) + [(f"{tag}_b{p[0]}", v.reshape(-1)) for p, v in ebias.items()]):
++        for n, a in [(tag + "_h", hx), (tag + "_wr", Wr.reshape(-1)), (tag + "_b", bias), (tag + "_ids", ids), (tag + "_wts", wts.astype(np.float32)),
++                     (tag + "_wg", raw(b + "ffn_gate_exps.weight")), (tag + "_wu", raw(b + "ffn_up_exps.weight")), (tag + "_wd", raw(b + "ffn_down_exps.weight")),
++                     (tag + "_y", yref.astype(np.float32))]:
+             save(n, a)
+-        routed_scale = {}   # sfx -> mean |expected y| of the chain
+-        def chain(t, sfx):
+-            """Inputs + reference of a t-token chain: h, y0 (shared output in y), ids/wts, the expected y."""
+-            hx = clear_tokens(t)
+-            ids, wts, rel = route_ref(hx, Wr, bias)
+-            # The prefill chain starts from y = 0 (the decode chain and the combine test cover the shared-expert sum): the routed
+-            # experts' output alone is then the whole expected y, and the check below is relative to its size. With the
+-            # shared output in y (0.1 per element) the tolerance was 100x the routed output's mean (3e-5 on Flint):
+-            # a chain that dropped every expert row passed.
+-            y0 = (rng.standard_normal((t, H)) * 0.1).astype(np.float32) if ACC and sfx != "_p" else np.zeros((t, H), np.float32)
+-            sgv = 1 / (1 + np.exp(-(hx.astype(np.float64) @ Wsg.astype(np.float64)))) if SHG else np.ones(t)
+-            wts_s = wts * dsc[ids]   # the combine weights after g_moe_wscale (DSC)
+-            yref = sgv[:, None] * y0 + experts_ref(hx, ids, wts_s, Wg, Wu, Wd, ebias.get("gate"), ebias.get("up"), ebias.get("down"), f16=sfx == "_p", q8=MQ and sfx == "")
+-            for n, a in [("_h", hx), ("_y0", y0), ("_ids", ids), ("_wts", wts.astype(np.float32)), ("_y", yref.astype(np.float32)),
+-                         ("_sg", sgv.astype(np.float32))] + ([("_wts_s", wts_s.astype(np.float32))] if DSC else []):
+-                save(tag + sfx + n, a)
+-            routed_scale[sfx] = float(np.abs(yref).mean())
+-            print(f"moe test layer {li}{sfx}: t={t} ids[0] {ids[0].tolist()} min relative score gap k/k+1 {rel.min():.3g}")
+-            return ids, wts
+-        wr_t, wsg_t = ty(wr_raw), (ty(wsg_raw) if SHG else "")
+-        gt, dt_ = ty(raw(b + GN)), ty(raw(b + "ffn_down_exps.weight"))
+-        ut = ty(raw(b + UN))
+-        EW = "%ewts_s" if DSC else "%ewts"   # the routed weights after wsc
+-        # DSC: g_moe_wscale scales the routed weights by the experts' down scales before the experts run
+-        wsc = lambda t: f"""  kernel.launch @g_moe_wscale[%t](%t, %ids, %wts, %dsc) : [index](index, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{E_}xf32>)
+-""" if DSC else ""
+-        def gudn(t):
+-            """The decode expert matvecs of the chain: f32 activations, or (MQ) g_quant_q8 then the int8 kernels."""
+-            if not MQ:
+-                return f"""  kernel.launch @g_moe_gu_{gun}_k{H}_r{R}[%nFE, %ta](%nFE, %ta, %ids, %h, %wg, %wu{GUB}, %act) : [index, index](index, index, tensor<{t}x{KU}xi32>, tensor<{t}x{H}xf32>, {gt}, {ut}{GUBT}, tensor<{t * KU}x{FE}xf32>)
+-  kernel.launch @g_moe_dn_{fd}_k{FE}_r{R}[%nH, %ta](%nH, %ta, %ids, %act, %wd{DNB}, %ys) : [index, index](index, index, tensor<{t}x{KU}xi32>, tensor<{t * KU}x{FE}xf32>, {dt_}{DNBT}, tensor<{t * KU}x{H}xf32>)
+-"""
+-            return f"""  %hq = check.generate.fill value(0) : tensor<{t}x{2 * H}xi8>
+-  kernel.launch @g_quant_q8[%t, %nH](%t, %nH, %h, %hq) : [index, index](index, index, tensor<{t}x{H}xf32>, tensor<{t}x{2 * H}xi8>)
+-  kernel.launch @g_moe_gu_{gun}_q8_k{H}_r{R}[%nFE, %ta](%nFE, %ta, %ids, %hq, %wg, %wu, %act) : [index, index](index, index, tensor<{t}x{KU}xi32>, tensor<{t}x{2 * H}xi8>, {gt}, {ut}, tensor<{t * KU}x{FE}xf32>)
+-  %actq = check.generate.fill value(0) : tensor<{t * KU}x{2 * FE}xi8>
+-  kernel.launch @g_quant_q8[%ta, %nFE](%ta, %nFE, %act, %actq) : [index, index](index, index, tensor<{t * KU}x{FE}xf32>, tensor<{t * KU}x{2 * FE}xi8>)
+-  kernel.launch @g_moe_dn_{fd}_q8_k{FE}_r{R}[%nH, %ta](%nH, %ta, %ids, %actq, %wd, %ys) : [index, index](index, index, tensor<{t}x{KU}xi32>, tensor<{t * KU}x{2 * FE}xi8>, {dt_}, tensor<{t * KU}x{H}xf32>)
+-"""
+-        def common(t, sfx):
+-            return f"""  %t = check.literal value({t}) : index
++        print(f"moe test layer {li}: ids", ids.tolist(), "min score gap k/k+1", float(np.min(np.sort(sel, -1)[:, ::-1][:, KU - 1] - np.sort(sel, -1)[:, ::-1][:, KU])))
++        gt, dt_ = ty(raw(b + "ffn_gate_exps.weight")), ty(raw(b + "ffn_down_exps.weight"))
++        cases.append(f"""check.case public @moe_chain_{li} {{
++  %t = check.literal value({t}) : index
+   %ta = check.literal value({t * KU}) : index
+   %nFE = check.literal value({FE}) : index
+   %nH = check.literal value({H}) : index
+-  %h = check.file.read.npy path("{tag}{sfx}_h.npy") : tensor<{t}x{H}xf32>
+-  %wr = check.file.read.npy path("{tag}_wr.npy") : {wr_t}
++  %h = check.file.read.npy path("{tag}_h.npy") : tensor<{t}x{H}xf32>
++  %wr = check.file.read.npy path("{tag}_wr.npy") : tensor<{E_ * H}xf32>
+   %b = check.file.read.npy path("{tag}_b.npy") : tensor<{E_}xf32>
+-  %eids = check.file.read.npy path("{tag}{sfx}_ids.npy") : tensor<{t}x{KU}xi32>
+-  %ewts = check.file.read.npy path("{tag}{sfx}_wts.npy") : tensor<{t}x{KU}xf32>
+-""" + (f"""  %ewts_s = check.file.read.npy path("{tag}{sfx}_wts_s.npy") : tensor<{t}x{KU}xf32>
+-  %dsc = check.file.read.npy path("{tag}_dsc.npy") : tensor<{E_}xf32>
+-""" if DSC else "") + f"""  %wg = check.file.read.npy path("{tag}_wg.npy") : {gt}
+-  %wu = check.file.read.npy path("{tag}_wu.npy") : {ut}
++  %eids = check.file.read.npy path("{tag}_ids.npy") : tensor<{t}x{KU}xi32>
++  %ewts = check.file.read.npy path("{tag}_wts.npy") : tensor<{t}x{KU}xf32>
++  %wg = check.file.read.npy path("{tag}_wg.npy") : {gt}
++  %wu = check.file.read.npy path("{tag}_wu.npy") : {gt}
+   %wd = check.file.read.npy path("{tag}_wd.npy") : {dt_}
+-  %ey = check.file.read.npy path("{tag}{sfx}_y.npy") : tensor<{t}x{H}xf32>
+-  %y = check.file.read.npy path("{tag}{sfx}_y0.npy") : tensor<{t}x{H}xf32>
++  %ey = check.file.read.npy path("{tag}_y.npy") : tensor<{t}x{H}xf32>
+   %ids = check.generate.fill value(0) : tensor<{t}x{KU}xi32>
+   %wts = check.generate.fill value(0.0) : tensor<{t}x{KU}xf32>
+-""" + "".join(f"""  %b{p} = check.file.read.npy path("{tag}_b{p}.npy") : tensor<{E_ * (H if p == "d" else FE)}xf32>
+-""" for p in ("g", "u", "d") if EB) + (f"""  %wsg = check.file.read.npy path("{tag}_wsg.npy") : {wsg_t}
+-  %esg = check.file.read.npy path("{tag}{sfx}_sg.npy") : tensor<{t}xf32>
+-  %sg = check.generate.fill value(0.0) : tensor<{t}xf32>
+-  kernel.launch @g_moe_shared_gate_{sty}[%t](%t, %h, %wsg, %sg) : [index](index, tensor<{t}x{H}xf32>, {wsg_t}, tensor<{t}xf32>)
+-  check.expect.close actual(%sg) expected(%esg) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}xf32>
+-""" if SHG else "")
+-        SGA, SGT = ("%sg, ", f"tensor<{t}xf32>, ") if SHG else ("", "")
+-        GUB, GUBT = (", %bg, %bu", f", tensor<{E_ * FE}xf32>, tensor<{E_ * FE}xf32>") if EB else ("", "")
+-        DNB, DNBT = (", %bd", f", tensor<{E_ * H}xf32>") if EB else ("", "")
+-        # decode chain: 6 tokens (> the prefill router's tokens per workgroup: a full group plus a partial one)
+-        t = 6; ids, wts = chain(t, "")
+-        SGT = f"tensor<{t}xf32>, " if SHG else ""
+-        info_l = np.zeros((t, 4), np.int32); info_l[:, 2] = 1; info_l[2, 2] = 0; info_l[4:, 2] = 0
+-        save(tag + "_info", info_l); save(tag + "_ids_l", np.where(np.arange(t)[:, None] >= 4, 0, ids).astype(np.int32))
+-        save(tag + "_wts_l", np.where(np.arange(t)[:, None] >= 4, 0, wts).astype(np.float32))
+-        cases.append(f"""check.case public @moe_chain_{li} {{
+-{common(t, "")}  %act = check.generate.fill value(0.0) : tensor<{t * KU}x{FE}xf32>
++  %act = check.generate.fill value(0.0) : tensor<{t * KU}x{FE}xf32>
+   %ys = check.generate.fill value(0.0) : tensor<{t * KU}x{H}xf32>
+-  kernel.launch @g_moe_route[%t](%t, %h, %wr, %b, %ids, %wts) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>)
+-  %ids_tr = check.generate.fill value(0) : tensor<{t}x{KU}xi32>
+-  %wts_tr = check.generate.fill value(0.0) : tensor<{t}x{KU}xf32>
+-  kernel.launch @g_moe_route_tr[%t](%t, %h, %wr, %b, %ids_tr, %wts_tr) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>)
+-  %info_l = check.file.read.npy path("{tag}_info.npy") : tensor<{t}x4xi32>
+-  %eids_l = check.file.read.npy path("{tag}_ids_l.npy") : tensor<{t}x{KU}xi32>
+-  %ewts_l = check.file.read.npy path("{tag}_wts_l.npy") : tensor<{t}x{KU}xf32>
+-  %ids_l = check.generate.fill value(0) : tensor<{t}x{KU}xi32>
+-  %wts_l = check.generate.fill value(0.0) : tensor<{t}x{KU}xf32>
+-  kernel.launch @g_moe_route_tr_live[%t](%t, %h, %wr, %b, %ids_l, %wts_l, %info_l) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x4xi32>)
+-  check.expect.equal actual(%ids_l) expected(%eids_l) : tensor<{t}x{KU}xi32>
+-  check.expect.close actual(%wts_l) expected(%ewts_l) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
+-{wsc(t)}{gudn(t)}
+-  kernel.launch @g_moe_combine[%t](%t, %ys, %wts, {SGA}%y) : [index](index, tensor<{t * KU}x{H}xf32>, tensor<{t}x{KU}xf32>, {SGT}tensor<{t}x{H}xf32>)
+-  check.expect.equal actual(%ids) expected(%eids) : tensor<{t}x{KU}xi32>
+-  check.expect.equal actual(%ids_tr) expected(%eids) : tensor<{t}x{KU}xi32>
+-  check.expect.close actual(%wts_tr) expected(%ewts) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
+-  check.expect.close actual(%wts) expected({EW}) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
+-  check.expect.close actual(%y) expected(%ey) atol(2.0e-3) rtol(2.0e-3) nan(different) : tensor<{t}x{H}xf32>
+-  check.return
+-}}
+-""")
+-        # prefill chain: 70 live tokens (two 64-row GEMM tiles' worth of rows per busy expert, partial tiles)
+-        t = 70; chain(t, "_p")
+-        SGT = f"tensor<{t}xf32>, " if SHG else ""
+-        ta = t * KU; mt = ta // 64 + E_; mr = mt * 64
+-        save(tag + "_p_info", np.tile(np.array([0, 0, 1, 0], np.int32), (t, 1)))
+-        cases.append(f"""check.case public @moe_prefill_{li} {{
+-{common(t, "_p")}  %info = check.file.read.npy path("{tag}_p_info.npy") : tensor<{t}x4xi32>
+-  %max_tiles = check.literal value({mt}) : index
+-  %max_rows = check.literal value({mr}) : index
+-  %s_h = check.generate.fill value(0.0) : tensor<{t}x2xf32>
+-  %h16 = check.generate.fill value(0.0) : tensor<{t}x{H}xf16>
+-  %tile_info = check.generate.fill value(0) : tensor<{mt}x2xi32>
+-  %rowmap = check.generate.fill value(0) : tensor<{mr}xi32>
+-  %pos = check.generate.fill value(0) : tensor<{ta}xi32>
+-  %act_sorted = check.generate.fill value(0.0) : tensor<{mr}x{FE}xf32>
+-  %s_rows = check.generate.fill value(0.0) : tensor<{mr}x2xf32>
+-  %act16 = check.generate.fill value(0.0) : tensor<{mr}x{FE}xf16>
+-  %ys_sorted = check.generate.fill value(0.0) : tensor<{mr}x{H}xf32>
+-  kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, tensor<{t}x{H}xf32>, tensor<{t}x2xf32>, tensor<{t}x{H}xf16>)
+-  kernel.launch @g_moe_route_tr_live[%t](%t, %h, %wr, %b, %ids, %wts, %info) : [index](index, tensor<{t}x{H}xf32>, {wr_t}, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x4xi32>)
+-{wsc(t)}  kernel.launch @g_moe_bucket[%t](%t, %max_tiles, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, tensor<{t}x4xi32>, tensor<{t}x{KU}xi32>, tensor<{mt}x2xi32>, tensor<{mr}xi32>, tensor<{ta}xi32>)
+-  kernel.launch @g_moe_ggu_{gun}_k{H}[%max_rows, %nFE](%max_rows, %nH, %nFE, %t, %tile_info, %rowmap, %h16, %s_h, %wg, %wu{GUB}, %act_sorted) : [index, index](index, index, index, index, tensor<{mt}x2xi32>, tensor<{mr}xi32>, tensor<{t}x{H}xf16>, tensor<{t}x2xf32>, {gt}, {ut}{GUBT}, tensor<{mr}x{FE}xf32>)
+-  kernel.launch @g_row_scale_f16_tiles[%max_rows](%max_rows, %nFE, %act_sorted, %s_rows, %act16, %tile_info) : [index](index, index, tensor<{mr}x{FE}xf32>, tensor<{mr}x2xf32>, tensor<{mr}x{FE}xf16>, tensor<{mt}x2xi32>)
+-  kernel.launch @g_moe_gdn_{fd}_k{FE}[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wd{DNB}, %ys_sorted) : [index, index](index, index, index, index, tensor<{mt}x2xi32>, tensor<{mr}xi32>, tensor<{mr}x{FE}xf16>, tensor<{mr}x2xf32>, {dt_}{DNBT}, tensor<{mr}x{H}xf32>)
+-  kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, {SGA}%y) : [index](index, index, tensor<{mr}x{H}xf32>, tensor<{ta}xi32>, tensor<{t}x{KU}xf32>, {SGT}tensor<{t}x{H}xf32>)
+-  check.expect.equal actual(%ids) expected(%eids) : tensor<{t}x{KU}xi32>
+-  check.expect.close actual(%wts) expected({EW}) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
+-  check.expect.close actual(%y) expected(%ey) atol({0.05 * routed_scale["_p"]:.3g}) rtol(5.0e-2) nan(different) : tensor<{t}x{H}xf32>
+-  check.return
+-}}
+-""")
+-        # the GEMM-epoch router and the f16 expert chain (choices moe.route.prefill_gemm, moe.prefill.f16_chain), launched as
+-        # gen_llm launches them: row scale -> g_moe_route_gemm_live (f16 x f16 logits, unscaled) -> g_moe_topk_live -> bucket ->
+-        # g_moe_ggu_*_f16o (f16 activations) -> g_moe_gdn_*_f16o (f16 expert rows) -> g_moe_combine_sorted16. The expected routing is
+-        # gen_moe's numpy reference of the two router kernels on the same f16 inputs, on rows whose k-th and (k+1)-th probabilities
+-        # differ by > 0.2 % there (the kernels sum in another order); the expected y is experts_ref on those experts.
+-        _pt = _pkg_llm_text()
+-        RG16 = (f'@g_moe_ggu_{gun}_k{H}_f16o(' in _pt and "@g_moe_route_gemm_live(" in _pt and "@g_moe_combine_sorted16(" in _pt) if _pt else False
+-        if RG16 and wr_raw.dtype in (np.float32, np.int8) and not FUSED and not EB and not DSC and not OAI and M["gating"] == 1 and M["norm_weights"] and M.get("scale", 1.0) == 1.0:
+-            import gen_moe as _GMt
+-            t = 70; tr = -(-t // 128) * 128
+-            hx = rng.standard_normal((40 * t, H)).astype(np.float32)
+-            ee = np.clip(np.frexp(np.abs(hx).max(-1))[1] - 1 - 13, 0, 100).astype(np.float64)
+-            h16x = (hx * (2.0 ** -ee)[:, None]).astype(np.float16)
+-            lg = _GMt.ref_g_moe_route_gemm_live(h16x, Wr)
+-            z = lg.astype(np.float64) * (2.0 ** ee)[:, None]; pz = np.exp(z - z.max(-1, keepdims=True)); pz /= pz.sum(-1, keepdims=True)
+-            ps = np.sort(pz, -1)[:, ::-1]
+-            keep = np.flatnonzero((ps[:, KU - 1] - ps[:, KU]) / ps[:, KU - 1] > 2e-3)[:t]
+-            assert len(keep) == t, f"only {len(keep)} of {40 * t} random rows have a clear top-{KU} through the f16 router"
+-            hx, ee = hx[keep], ee[keep]
+-            ids16, wts16 = _GMt.ref_g_moe_topk_live(lg[keep], (2.0 ** ee).astype(np.float32), KU)
+-            sgv = 1 / (1 + np.exp(-(hx.astype(np.float64) @ Wsg.astype(np.float64)))) if SHG else np.ones(t)
+-            y16 = experts_ref(hx, ids16, wts16, Wg, Wu, Wd, f16=True)
+-            sfx = "_f"
+-            for n, a in [("_h", hx), ("_y0", np.zeros((t, H), np.float32)), ("_ids", ids16), ("_wts", wts16), ("_y", y16.astype(np.float32)),
+-                         ("_sg", sgv.astype(np.float32))]:
+-                save(tag + sfx + n, a)
+-            save(tag + "_f_info", np.tile(np.array([0, 0, 1, 0], np.int32), (t, 1)))
+-            SGT = f"tensor<{t}xf32>, " if SHG else ""
+-            ta = t * KU; mt = ta // 64 + E_; mr = mt * 64
+-            cases.append(f"""check.case public @moe_prefill_f16_{li} {{
+-{common(t, sfx)}  %info = check.file.read.npy path("{tag}_f_info.npy") : tensor<{t}x4xi32>
+-  %max_tiles = check.literal value({mt}) : index
+-  %max_rows = check.literal value({mr}) : index
+-  %s_h = check.generate.fill value(0.0) : tensor<{t}x2xf32>
+-  %h16 = check.generate.fill value(0.0) : tensor<{t}x{H}xf16>
+-  %rt_lg = check.generate.fill value(0.0) : tensor<{tr}x{E_}xf32>
+-  %tile_info = check.generate.fill value(0) : tensor<{mt}x2xi32>
+-  %rowmap = check.generate.fill value(0) : tensor<{mr}xi32>
+-  %pos = check.generate.fill value(0) : tensor<{ta}xi32>
+-  %s_rows = check.generate.fill value(0.0) : tensor<{mr}x2xf32>
+-  %act16 = check.generate.fill value(0.0) : tensor<{mr}x{FE}xf16>
+-  %ys16 = check.generate.fill value(0.0) : tensor<{mr}x{H}xf16>
+-  kernel.launch @g_row_scale_f16[%t](%t, %nH, %h, %s_h, %h16) : [index](index, index, tensor<{t}x{H}xf32>, tensor<{t}x2xf32>, tensor<{t}x{H}xf16>)
+-  kernel.launch @g_moe_route_gemm_live[%t](%t, %h16, %wr, %rt_lg, %info) : [index](index, tensor<{t}x{H}xf16>, {wr_t}, tensor<{tr}x{E_}xf32>, tensor<{t}x4xi32>)
+-  kernel.launch @g_moe_topk_live[%t](%t, %rt_lg, %s_h, %ids, %wts, %info) : [index](index, tensor<{tr}x{E_}xf32>, tensor<{t}x2xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>, tensor<{t}x4xi32>)
+-  kernel.launch @g_moe_bucket[%t](%t, %max_tiles, %info, %ids, %tile_info, %rowmap, %pos) : [index](index, index, tensor<{t}x4xi32>, tensor<{t}x{KU}xi32>, tensor<{mt}x2xi32>, tensor<{mr}xi32>, tensor<{ta}xi32>)
+-  kernel.launch @g_moe_ggu_{gun}_k{H}_f16o[%max_rows, %nFE](%max_rows, %nH, %nFE, %t, %tile_info, %rowmap, %h16, %s_h, %wg, %wu, %act16) : [index, index](index, index, index, index, tensor<{mt}x2xi32>, tensor<{mr}xi32>, tensor<{t}x{H}xf16>, tensor<{t}x2xf32>, {gt}, {ut}, tensor<{mr}x{FE}xf16>)
+-  kernel.launch @g_moe_gdn_{fd}_k{FE}_f16o[%max_rows, %nH](%max_rows, %nFE, %nH, %max_rows, %tile_info, %rowmap, %act16, %s_rows, %wd, %ys16) : [index, index](index, index, index, index, tensor<{mt}x2xi32>, tensor<{mr}xi32>, tensor<{mr}x{FE}xf16>, tensor<{mr}x2xf32>, {dt_}, tensor<{mr}x{H}xf16>)
+-  kernel.launch @g_moe_combine_sorted16[%t](%t, %max_rows, %ys16, %pos, %wts, {SGA}%y) : [index](index, index, tensor<{mr}x{H}xf16>, tensor<{ta}xi32>, tensor<{t}x{KU}xf32>, {SGT}tensor<{t}x{H}xf32>)
++  %y = check.generate.fill value(0.0) : tensor<{t}x{H}xf32>
++  kernel.launch @g_moe_route[%t](%t, %h, %wr, %b, %ids, %wts) : [index](index, tensor<{t}x{H}xf32>, tensor<{E_ * H}xf32>, tensor<{E_}xf32>, tensor<{t}x{KU}xi32>, tensor<{t}x{KU}xf32>)
++  kernel.launch @g_moe_gu_{fg}_k{H}_r{R}[%nFE, %ta](%nFE, %ta, %ids, %h, %wg, %wu, %act) : [index, index](index, index, tensor<{t}x{KU}xi32>, tensor<{t}x{H}xf32>, {gt}, {gt}, tensor<{t * KU}x{FE}xf32>)
++  kernel.launch @g_moe_dn_{fd}_k{FE}_r{R}[%nH, %ta](%nH, %ta, %ids, %act, %wd, %ys) : [index, index](index, index, tensor<{t}x{KU}xi32>, tensor<{t * KU}x{FE}xf32>, {dt_}, tensor<{t * KU}x{H}xf32>)
++  kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %y) : [index](index, tensor<{t * KU}x{H}xf32>, tensor<{t}x{KU}xf32>, tensor<{t}x{H}xf32>)
+   check.expect.equal actual(%ids) expected(%eids) : tensor<{t}x{KU}xi32>
+   check.expect.close actual(%wts) expected(%ewts) atol(1.0e-5) rtol(1.0e-4) nan(different) : tensor<{t}x{KU}xf32>
+-  check.expect.close actual(%y) expected(%ey) atol({0.05 * float(np.abs(y16).mean()):.3g}) rtol(5.0e-2) nan(different) : tensor<{t}x{H}xf32>
+-  check.return
+-}}
+-""")
+-    # g_row_scale_f16_tiles: g_row_scale_f16 over bucketed expert rows; rows of an unused tile (expert -1) untouched
+-    rt_x = (rng.standard_normal((128, FE)) * np.where(np.arange(128) % 3 == 0, 1e3, 1e-2)[:, None]).astype(np.float32)
+-    rt_e = np.clip(np.frexp(np.abs(rt_x).max(1))[1] - 1 - 13, 0, 100)
+-    rt_s = np.stack([2.0 ** -rt_e, 2.0 ** rt_e], 1).astype(np.float32); rt_s[64:] = 0
+-    rt_h = (rt_x * rt_s[:, :1]).astype(np.float16)
+-    save("rt_x", rt_x); save("rt_s", rt_s); save("rt_h", rt_h); save("rt_ti", np.array([[3, 64], [-1, 0]], np.int32))
+-    cases.append(f"""check.case public @row_scale_f16_tiles {{
+-  %rows = check.literal value(128) : index
+-  %k = check.literal value({FE}) : index
+-  %x = check.file.read.npy path("rt_x.npy") : tensor<128x{FE}xf32>
+-  %ti = check.file.read.npy path("rt_ti.npy") : tensor<2x2xi32>
+-  %es = check.file.read.npy path("rt_s.npy") : tensor<128x2xf32>
+-  %eh = check.file.read.npy path("rt_h.npy") : tensor<128x{FE}xf16>
+-  %s = check.generate.fill value(0.0) : tensor<128x2xf32>
+-  %h = check.generate.fill value(0.0) : tensor<128x{FE}xf16>
+-  kernel.launch @g_row_scale_f16_tiles[%rows](%rows, %k, %x, %s, %h, %ti) : [index](index, index, tensor<128x{FE}xf32>, tensor<128x2xf32>, tensor<128x{FE}xf16>, tensor<2x2xi32>)
+-  check.expect.close actual(%s) expected(%es) atol(0.0) rtol(0.0) nan(different) : tensor<128x2xf32>
+-  check.expect.close actual(%h) expected(%eh) atol(0.0) rtol(1.0e-3) nan(different) : tensor<128x{FE}xf16>
+-  check.return
+-}}
+-""")
+-    # g_moe_combine_sorted alone: padding tokens (every pos -1) and single dead assignments read no expert row
+-    t, cr = 37, 512
+-    c_pos = rng.permutation(cr)[:t * KU].astype(np.int32).reshape(t, KU); c_pos[[0, 9]] = -1; c_pos[12, KU - 1] = -1
+-    c_w, c_sg = rng.random((t, KU)).astype(np.float32), rng.random(t).astype(np.float32)
+-    c_ys, c_y0 = rng.standard_normal((cr, H)).astype(np.float32), rng.standard_normal((t, H)).astype(np.float32)
+-    c_e = (c_w[..., None] * np.where(c_pos[..., None] >= 0, c_ys[np.maximum(c_pos, 0)], 0.0)).sum(1)
+-    c_e += ((c_sg[:, None] if SHG else 1) * c_y0) if ACC else 0
+-    for n, a in (("pos", c_pos.reshape(-1)), ("w", c_w), ("sg", c_sg), ("ys", c_ys), ("y0", c_y0), ("e", c_e.astype(np.float32))):
+-        save("cs_" + n, a)
+-    YT = f"tensor<{t}x{H}xf32>"
+-    cases.append(f"""check.case public @moe_combine_sorted {{
+-  %t = check.literal value({t}) : index
+-  %rows = check.literal value({cr}) : index
+-  %pos = check.file.read.npy path("cs_pos.npy") : tensor<{t * KU}xi32>
+-  %wts = check.file.read.npy path("cs_w.npy") : tensor<{t}x{KU}xf32>
+-  %sg = check.file.read.npy path("cs_sg.npy") : tensor<{t}xf32>
+-  %ys = check.file.read.npy path("cs_ys.npy") : tensor<{cr}x{H}xf32>
+-  %e = check.file.read.npy path("cs_e.npy") : {YT}
+-  %y = {f'check.file.read.npy path("cs_y0.npy") : {YT}' if ACC else f"check.generate.fill value(3.0) : {YT}"}
+-  kernel.launch @g_moe_combine_sorted[%t](%t, %rows, %ys, %pos, %wts, {"%sg, " if SHG else ""}%y) : [index](index, index, tensor<{cr}x{H}xf32>, tensor<{t * KU}xi32>, tensor<{t}x{KU}xf32>, {f"tensor<{t}xf32>, " if SHG else ""}{YT})
+-  check.expect.close actual(%y) expected(%e) atol(1.0e-4) rtol(1.0e-4) nan(different) : {YT}
++  check.expect.close actual(%y) expected(%ey) atol(2.0e-3) rtol(2.0e-3) nan(different) : tensor<{t}x{H}xf32>
+   check.return
+ }}
+ """)

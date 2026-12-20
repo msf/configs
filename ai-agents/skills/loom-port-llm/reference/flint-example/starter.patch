@@ -1,0 +1,73 @@
+--- a/inspect_gguf.py
++++ b/inspect_gguf.py
+@@ -94,7 +94,7 @@
+     cfg["layer_heads"] = layer_heads[:L]
+     print(f"query heads per layer: {sorted(set(layer_heads))}")
+ if arch not in ("llama", "mistral", "granite", "qwen2", "qwen3", "qwen35", "qwen3next", "gemma3", "gemma4", "phi3",
+-                "qwen3moe", "qwen35moe", "gpt-oss", "spark2_5", "mellum", "laguna"):
++                "qwen3moe", "qwen35moe", "gpt-oss", "spark2_5", "mellum", "laguna", "flint"):
+     print(f"WARNING: arch {arch!r} is unknown to the starter: rope_type '{cfg['rope_type']}' is a guess (neox pairs d/d+D/2, "
+           "norm pairs 2d/2d+1; llama4-style models are norm). Check llama.cpp's src/models/<arch>.cpp (LLAMA_ROPE_TYPE_*) "
+           "before trusting a golden FAIL or PASS")
+@@ -302,6 +302,10 @@
+ elif _attn and _qkv[_attn[0]]:
+     cfg["attn_bias"] = list(_qkv[_attn[0]])
+     print(f"attention biases: {cfg['attn_bias']} (added by g_qk_rope_store)")
++# Per-layer RoPE pattern (flint: false = NoPE on the full-attention layers).
++rpat = A("attention.rope_pattern", A("rope_pattern"))
++if isinstance(rpat, list) and len(rpat) == L:
++    cfg["nope_layers"] = [i for i, r in enumerate(rpat) if not r]
+ # Attention sinks (one learned logit per query head, added to the softmax denominator).
+ cfg["attn_sinks"] = "blk.0.attn_sinks.weight" in tensors
+ # MoE FFN (gen_moe.py) after the leading dense layers: router (f32/bf16), top-k, optional selection bias, shared
+@@ -387,6 +391,13 @@
+             print("WARNING: the derived chat block does not reproduce the template (FAIL above); fix it by hand")
+     except (chat_probe.ProbeError, ValueError, KeyError) as e:
+         print("WARNING: chat template not derivable automatically:", e)
++# End-of-generation ids from the GGUF (flint: <|end_of_text|>, <|user|>, <|observation|>, <|developer|>).
++eog = field("tokenizer.ggml.eog_token_ids")
++if isinstance(eog, list):
++    cfg["extra_eos_ids"] = sorted(set(cfg["extra_eos_ids"]) | {int(i) for i in eog if int(i) != eos})
++# A chat format without a message suffix needs a terminal marker: the EOS token text.
++if cfg["chat"] is not None and not cfg["chat"].get("terminal") and eos is not None:
++    cfg["chat"]["terminal"] = tokens[eos]
+ fmts = sorted({v["type"] for k, v in tensors.items() if k.endswith(".weight") and len(v["shape"]) == 2})
+ print(f"{cfg['name']}: arch={arch} L={L} H={H} heads={heads}/{cfg['kv_heads']} d={head_dim} ffn={cfg['ffn']} vocab={vocab} formats={fmts}")
+ unsupported = [f for f in fmts if f not in formats.DECODES]   # what gen_llm.py decodes (formats.py)
+--- a/make_kernel_tests.py
++++ b/make_kernel_tests.py
+@@ -215,6 +215,34 @@
+   check.return
+ }}
+ """)
++# 1b. stop-token restore in g_embed (gen_llm.stop_restore; needs LLM_TOKENIZER like build.py passes):
++# a fed service terminal becomes stop_after_calls before a tool-result opener, else stop_after_answer.
++_ch = cfg.get("chat") or {}
++if os.environ.get("LLM_TOKENIZER") and _ch.get("stop_after_calls") and _ch.get("stop_after_answer") and cfg.get("extra_eos_ids"):
++    _added = {a["content"]: a["id"] for a in json.load(open(os.environ["LLM_TOKENIZER"], encoding="utf-8"))["added_tokens"]}
++    _rest = _ch.get("tool_item_prefix", "")[len(_ch["stop_after_calls"]):]
++    _fo = max((a for a in _added if _rest.startswith(a)), key=len, default=None)
++    if _fo and _ch["stop_after_calls"] in _added and _ch["stop_after_answer"] in _added:
++        _e, _sc, _sa, _f = cfg["eos_id"], _added[_ch["stop_after_calls"]], _added[_ch["stop_after_answer"]], _added[_fo]
++        ids = np.array([_e, _f, 1000, _e, 1000, _e], dtype=np.int32); t = len(ids)
++        want = np.array([_sc, _f, 1000, _sa, 1000, _sa], dtype=np.int32)
++        x = E[want]; h = x / np.sqrt((x * x).mean(-1, keepdims=True) + eps) * w
++        for n, a in [("sr_ids", ids), ("sr_x", x.astype(np.float32)), ("sr_h", h.astype(np.float32))]: save(n, a)
++        cases.append(f"""check.case public @embed_stop_restore {{
++  %t = check.literal value({t}) : index
++  %ids = check.file.read.npy path("sr_ids.npy") : {ty(ids)}
++  %tab = check.file.read.npy path("e_tab.npy") : {ty(tab)}
++  %w = check.file.read.npy path("e_w.npy") : tensor<{H}xf32>
++  %ex = check.file.read.npy path("sr_x.npy") : tensor<{t}x{H}xf32>
++  %eh = check.file.read.npy path("sr_h.npy") : tensor<{t}x{H}xf32>
++  %x = check.generate.fill value(0.0) : tensor<{t}x{H}xf32>
++  %h = check.generate.fill value(0.0) : tensor<{t}x{H}xf32>
++  kernel.launch @g_embed[%t](%t, %ids, %tab, %w, %x, %h) : [index](index, {ty(ids)}, {ty(tab)}, tensor<{H}xf32>, tensor<{t}x{H}xf32>, tensor<{t}x{H}xf32>)
++  check.expect.close actual(%x) expected(%ex) atol(1.0e-4) rtol(1.0e-3) nan(different) : tensor<{t}x{H}xf32>
++  check.expect.close actual(%h) expected(%eh) atol(1.0e-3) rtol(1.0e-3) nan(different) : tensor<{t}x{H}xf32>
++  check.return
++}}
++""")
+ # 2. matvec per (tensor) for t=1 and t=4 variants
+ seen = set(); todo = []
+ VD = cfg["gdn"]["inner"] if cfg.get("gdn") else 0

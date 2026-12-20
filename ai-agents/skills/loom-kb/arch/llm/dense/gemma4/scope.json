@@ -1,0 +1,55 @@
+{
+ "scope": "arch/llm/dense/gemma4",
+ "match": {
+  "arch": [
+   "gemma4",
+   "gemma4_assistant"
+  ]
+ },
+ "owner": "kb",
+ "facets": [
+  "sliding-window"
+ ],
+ "choices": [
+  {
+   "when": {
+    "slug": ["unsloth-gemma-4-E2B-it-loom", "unsloth-gemma-4-E4B-it-loom", "nvidia-NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-loom"]
+   },
+   "set": {
+    "prefill.fuse.post_norm_noh": false
+   },
+   "evidence": "Both SDK 0.2 cards use g_post_add_norm_rs_live_lv (35 E2B launches and 42 E4B launches) and its f32 norm result. Preserve that path and its kernel checks on uplift. The published SDK 0.3.0 Bolt-E4B card uses it too (uplift qualification 46921073148: its post_add_norm_rs_live / _lv cases pass on the card and were skipped on a _noh rebuild)."
+  },
+  {
+   "when": {
+    "has": [
+     "kv_shared_from"
+    ],
+    "slug": [
+     "nvidia-NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-loom"
+    ]
+   },
+   "set": {
+    "prefill.prune_shared": true
+   },
+   "evidence": "Issue #554: corrected Bolt boundary preserves DFlash taps. E2B/E4B held after strict concurrent-output divergence; PRUNE_SHARED=1 remains experimental opt-in."
+  },
+  {
+   "set": {
+    "sampling.final_softcap": true
+   },
+   "evidence": "Every gemma4 config names its final logit softcap final_softcap (30.0), which the kit never read: temperature sampling and the host logits readback used uncapped logits (logits gate on E2B/E4B/12B/31B/26B, runs 43709383032 / 43712511169: top-5 log-probs about 2x llama.cpp's, e.g. 'You' -19.55 vs -9.12). llama.cpp applies the cap (gemma4 graph). Greedy output is unchanged."
+  },
+  {
+   "when": {
+    "has": [
+     "ple"
+    ]
+   },
+   "set": {
+    "memory.ple_stream": true
+   },
+   "evidence": "PR #1785, DevLab Strix runs 46902246763 / 46906288282 (base vs streamed rebuild, one runner each): E4B GTT 21.06 -> 19.13 GB (the 1.80 GiB table), decode 91.5 -> 89.7 tok/s (-2.0 %), decode_32k -2.8 %, prefill -0.7..-1.4 %, dev gates pass. Uplift qualification 46912122683 (E4B, both GPUs): pass, every row within -2 % except Strix streams4 -5.0 %."
+  }
+ ]
+}

@@ -1,0 +1,10 @@
+{
+ "_comment": "Each reference example's architecture and, when one exists, the CATEGORY A loom-fun package (card made by the current skill) that is its port: that package's llm_config.json is the example's reviewed config (apply_example.sh CFG merges it; find_reference.py maps the package back to this kit). Pinned revisions keep apply_example.sh reproducible; check_examples.sh verifies each is category A and of the example's architecture. An example without a category A package keeps its cfg.json. \"archs\": further architectures the example kit ports (port.sh applies it to a GGUF of any of them; its reviewed config is never merged into those).",
+ "gemma4": {"arch": "gemma4", "card": "loom-fun/nvidia-NVIDIA-Nemotron-3.5-Bolt-E4B-4GB-loom", "revision": "924279f29276137cebaa41d76a31f0216864a663"},
+ "flint": {"arch": "flint", "card": "loom-fun/ggml-org-Flint-loom", "revision": "f1805a8a20a510165e1042c72f8639af10598b24"},
+ "glimmer": {"arch": "muse-glimmer", "card": "loom-fun/ggml-org-Muse-Glimmer-30B-loom", "revision": "cf3314ab519a64428bc80ab46a48a7491023d363"},
+ "lfm2moe": {"arch": "lfm2moe", "archs": ["lfm3"], "card": null},
+ "qwen4exp": {"arch": "qwen4exp", "card": null},
+ "gpt-oss": {"arch": "gpt-oss", "card": "loom-fun/unsloth-gpt-oss-20b-loom", "revision": "0d94a308db12d9a7553a9e158c5106477eba0390"},
+ "deepseek2": {"arch": "deepseek2", "card": null}
+}

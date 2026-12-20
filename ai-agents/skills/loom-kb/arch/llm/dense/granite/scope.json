@@ -1,0 +1,19 @@
+{
+ "scope": "arch/llm/dense/granite",
+ "match": {
+  "arch": [
+   "granite"
+  ]
+ },
+ "owner": "kb",
+ "facets": [],
+ "choices": [
+  {
+   "when": {},
+   "set": {
+    "decode.attn.kv_once.d64": true
+   },
+   "evidence": "Granite Vision 5.0 4B (40/8 heads, head_dim 64), DevLab Strix port A/B: decode_32k +12.2 % / +11.8 % (runs 46564220298, 46567993336; g_attention_split 402 -> 320 us per layer); short decode device time unchanged (dec profile 11.21 vs 11.27 ms/token, split 8.5 vs 8.8 us)."
+  }
+ ]
+}

@@ -155,3 +155,26 @@ Owned-source cleanup from `~/configs` at `caff3b2` (dirty checkout), using Pi 0.
 - Removed application/company-specific assumptions; covered local JVMs and containers, runtime-specific command checks, heap versus native-memory diagnosis, sensitive-artifact handling, and retained-object/GC-root analysis. Removed retired private work resources, archived OpenCode configuration, and their manifest/projection entries; preserved personal agents, reviews, and generalizable lessons. Git history and external machine-state stores were not purged.
 - Passed official skill validation, four helper tests, manifest verification, ownership/schema/model audit, whitespace checks, and exact-once native discovery in both Pi profiles with no diagnostics. The changed MCP configuration test now uses a temporary generic fixture and passes without the retired private configuration. No live heap capture: `jcmd` is not installed on this machine.
 - Full MCP suite: three tests pass; the read-only subagent callable-tool allowlist test fails on installed Pi 1.1.0. Reproduced the same failure using the unchanged committed test; no suppression or unrelated harness fix. Existing sessions need `/reload` or a restart. No commits or pushes.
+
+## 2026-12-06: Loom skill suite (third-party)
+
+Source: <https://github.com/loom-fun/loom-skills> cloned to `~/play/_ext/loom-skills`, revision
+`13f419875401e32b2f3d8bf6be11627b49c005b7` (clean), `git ls-tree -r HEAD skills | sha256sum` = `22e78efdb9f8f6b2…`. MIT.
+
+- Imported unchanged as 11 public shared skills: `loom`, `loom-setup`, `loom-benchmark`, `loom-demo-ui`,
+  `loom-fleet`, `loom-kb`, `loom-migrate`, `loom-optimize`, `loom-port-image`, `loom-port-llm`, `loom-roofline`
+  (950 files, ~16 MB). The suite is one unit: scripts reach siblings through `$(dirname "$0")/../../loom-*` and
+  `${LOOM_SKILL_DIR}/../loom-*`, which resolve from both `~/.claude/skills` and the canonical source.
+- No adaptation, so upstream syncs stay mechanical. Not imported: the repo's `fleet/`, `docs/`, `tests/`,
+  `.github/devlab/` (card publishing's `make_info.py` looks for `fleet/` fit tables; publishing is not a goal).
+- Reviewed: every `SKILL.md` frontmatter (official validator: all valid), the setup path in full
+  (`loom-setup/scripts/{install_loom,ensure_sdk,memcheck,serve,stop}.sh`: PyPI or ROCm/hrx-system wheels with
+  recorded sha256, loopback listen), and a tree-wide grep for sudo, pipe-to-shell, credential and token use.
+  Not read line by line: the porting, kernel and benchmark tooling (~900 files).
+- Risks to keep in mind: `loom-benchmark/scripts/vllm_server.sh` runs `sudo -n apt-get install -y`, which
+  hopper's sudoers allows without a password; `loom-fleet`/`loom-migrate` card scripts publish to Hugging Face
+  with `HF_TOKEN`. `memcheck.sh` assumes unified memory (Strix Halo, cap 60 % of RAM): on hopper (30 GB RAM,
+  32 GB R9700 VRAM) it refuses the R9700 cards' 33.8 GB budget unless `LOOM_MEMORY_CAP_GIB` is raised.
+- Checks: no name collisions; projections live in `~/.agents/skills` and `~/.claude/skills`; audit OK.
+  `apply.sh --verify` still fails only on the pre-existing `~/.claude/settings.json` drift (a regular file
+  since 2026-12-04), unrelated to this import.

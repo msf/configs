@@ -1,0 +1,24 @@
+{
+ "scope": "model/unsloth-gemma-4-26B-A4B-it-qat-loom",
+ "match": {
+  "slug": [
+   "unsloth-gemma-4-26B-A4B-it-qat-loom"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "exec.context_capacity": 36864,
+    "exec.context_cap": 36864,
+    "exec.prefill_capacity": 2048
+   },
+   "evidence": "Drafted package (exact-QAT assistant, depth 1, int8 Q4_0 programs of #1273): with drafting the prefill-4096 workspace is 14.2 GB and fails at every context on the R9700. Prefill 2048 fits the 36864 context: cold-capacity run 44364772280 (fixed storage 32.1 GB of 34.2 GB, workspace 7.1 GB, exact full-limit completion, structured overflow rejection). Earlier target-only evidence: run 44208046899."
+  }
+ ]
+}

@@ -1,0 +1,222 @@
+// Flash-Next gdn command composition.
+// The prepared stage supplies capacities and parameter bindings; these
+// commands own intermediate buffers and ordered device launches.
+
+config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
+
+command.decl @flash_next_gdn_fused_convolve(%active_rows: index, %active_spans: index, %history_origin: offset, %capture_origin: offset) launch(%epoch: buffer, %rows: buffer, %input: buffer, %weight: buffer, %conv_weight: buffer, %arena: buffer, %convolved: buffer, %inverse_norm: buffer, %capture: buffer)
+
+kernel.decl @flash_next_project_qkv(%active_rows: index, %output_width: index) launch(%row_capacity: index, %width: index, %counter_words: index, %span: buffer, %input: buffer, %weight: buffer, %output: buffer, %counters: buffer)
+
+kernel.decl @gdn_decode(%active_spans: index) launch(%row_capacity: index, %span_arg: buffer, %origins_arg: buffer, %state_origin: offset, %history_origin: offset, %qkv_arg: buffer, %conv_weight_arg: buffer, %input_arg: buffer, %alpha_weight_arg: buffer, %beta_weight_arg: buffer, %a_arg: buffer, %bias_arg: buffer, %norm_weight_arg: buffer, %z_arg: buffer, %counter_arg: buffer, %state: buffer, %history: buffer, %alpha_arg: buffer, %beta_arg: buffer, %output_arg: buffer)
+
+config.decl @flash_next.gdn_decode_rows : %value: index where [range(%value, 0, 31)]
+
+// Packets of at most gdn_decode_rows rows take the fused decode launch
+// (kernel/gdn_decode.loom); the projection command skips alpha/beta for them.
+func.def public pure inline @flash_next_gdn_decode_fused(%workload_count: index) -> (i1) {
+  %rows = config.get @flash_next.gdn_decode_rows : index
+  %fused = index.cmp ule, %workload_count, %rows : index
+  func.return %fused : i1
+}
+
+command.decl @flash_next_capture_inputs(%neural_enabled: i1, %prefix_bytes: offset, %row_bytes: offset) launch(%epoch: buffer, %input: buffer, %capture: buffer)
+
+kernel.decl @gdn_convolve(%active_spans: index) launch(%row_capacity: index, %span_arg: buffer, %origins_arg: buffer, %layer_origin: offset, %qkv_arg: buffer, %weight_arg: buffer, %history_arg: buffer, %convolved_arg: buffer, %norm_arg: buffer)
+
+kernel.decl @flash_next_prefetch(%chunks: index) launch(%first: index, %weight: buffer, %sink: buffer)
+
+func.decl pure @flash_next_decode_prefetch(%workload_count: index, %chunks: index) -> (index)
+
+kernel.decl @gdn_gate(%live_rows: index) launch(%span_arg: buffer, %raw_arg: buffer, %z_arg: buffer, %weight_arg: buffer, %output_arg: buffer)
+
+kernel.decl @gdn_recur(%active_spans: index) launch(%span_arg: buffer, %origins_arg: buffer, %layer_origin: offset, %qkv_arg: buffer, %norm_arg: buffer, %alpha_arg: buffer, %beta_arg: buffer, %a_arg: buffer, %bias_arg: buffer, %state_arg: buffer, %output_arg: buffer)
+
+kernel.decl @gdn_recur_window(%active_spans: index) launch(%span_arg: buffer, %origins_arg: buffer, %layer_origin: offset, %qkv_arg: buffer, %norm_arg: buffer, %alpha_arg: buffer, %beta_arg: buffer, %a_arg: buffer, %bias_arg: buffer, %state_arg: buffer, %output_arg: buffer)
+
+// Recurrence and gating consume the same rounded convolution publications,
+// regardless of whether projection and convolution shared an LDS tile.
+command.def @flash_next_gdn_finish(%workload_count: index, %span_count: index, %layer: index, %state_origin: offset) launch(%parameters: buffer, %epoch: buffer, %rows: buffer, %convolved: buffer, %inverse_norm: buffer, %z: buffer, %alpha: buffer, %beta: buffer, %arena: buffer, %output: buffer) {
+  %tokens = config.get @flash_next.token_count : index
+  %value_row_bytes = index.constant 12288 : offset
+  %value_bytes = index.scale %tokens, %value_row_bytes : index, offset -> offset
+  %raw = buffer.alloca<global> align(256) %value_bytes : buffer
+  %a = command.parameter %parameters, "blk.{}.ssm_a"[%layer] : view<48xf32>
+  %bias = command.parameter %parameters, "blk.{}.ssm_dt.bias"[%layer] : view<48xf32>
+  %norm_weight = command.parameter %parameters, "blk.{}.ssm_norm.weight"[%layer] : view<128xf32>
+  %c0 = index.constant 0 : index
+  %window_threshold = index.constant 32 : index
+  %use_windows = index.cmp uge, %workload_count, %window_threshold : index
+  %window_spans = scf.select %use_windows, %span_count, %c0 : index
+  %direct_spans = scf.select %use_windows, %c0, %span_count : index
+  command.concurrent {
+    kernel.launch @gdn_recur_window[%window_spans](%epoch, %rows, %state_origin, %convolved, %inverse_norm, %alpha, %beta, %a, %bias, %arena, %raw) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, view<48xf32>, view<48xf32>, buffer, buffer)
+    kernel.launch @gdn_recur[%direct_spans](%epoch, %rows, %state_origin, %convolved, %inverse_norm, %alpha, %beta, %a, %bias, %arena, %raw) : [index](buffer, buffer, offset, buffer, buffer, buffer, buffer, view<48xf32>, view<48xf32>, buffer, buffer)
+  }
+  // The latency-bound gate warms the second slice of the ssm_out head (the
+  // convolution warmed the first) for the output projection that follows.
+  %output_weight = command.parameter %parameters, "blk.{}.ssm_out.weight"[%layer] : view<2560x192x34xi8>
+  %gate_first = index.constant 16 : index
+  %gate_head = index.constant 8 : index
+  %gate_chunks = func.call pure @flash_next_decode_prefetch(%workload_count, %gate_head) : (index, index) -> (index)
+  %sink_bytes = index.constant 16 : offset
+  %sink = buffer.alloca<global> align(16) %sink_bytes : buffer
+  command.concurrent {
+    kernel.launch @flash_next_prefetch[%gate_chunks](%gate_first, %output_weight, %sink) : [index](index, view<2560x192x34xi8>, buffer)
+    kernel.launch @gdn_gate[%workload_count](%epoch, %raw, %z, %norm_weight, %output) : [index](buffer, buffer, buffer, view<128xf32>, buffer)
+  }
+  command.return
+}
+
+// A layer stores its F32 recurrence followed by three BF16 convolution rows.
+// Rows publish into a private writer selected by the retained-state pool. A
+// fresh conversation synthesizes zeros in registers without clearing storage.
+command.def public @flash_next_gdn_state(%workload_count: index, %span_count: index, %layer: index, %state_origin: offset) launch(%parameters: buffer, %epoch: buffer, %rows: buffer, %input: buffer, %z: buffer, %alpha: buffer, %beta: buffer, %arena: buffer, %output: buffer, %capture: buffer) where [range(%layer, 0, 47)] {
+  %decode_rows = config.get @flash_next.gdn_decode_rows : index
+  %decode_off = index.constant 0 : index
+  %decode_enabled = index.cmp ugt, %decode_rows, %decode_off : index
+  scf.if %decode_enabled {
+    %neural_enabled = scalar.constant true : i1
+    %tokens = config.get @flash_next.token_count : index
+    %layer_group_size = index.constant 4 : index
+    %prior_qsa = index.div %layer, %layer_group_size : index
+    %ordinal = index.sub %layer, %prior_qsa : index
+    %transition_bytes = index.constant 20864 : offset
+    %prefix = index.scale %ordinal, %transition_bytes : index, offset -> offset
+    %qkv_extent = index.constant 20480 : offset
+    %gate_extent = index.constant 192 : offset
+    %alpha_prefix = index.add %prefix, %qkv_extent : offset
+    %beta_prefix = index.add %alpha_prefix, %gate_extent : offset
+    %qkv_row_bytes = index.constant 20480 : offset
+    %norm_row_bytes = index.constant 128 : offset
+    %state_bytes = index.constant 3145728 : offset
+    %history_origin = index.add %state_origin, %state_bytes : offset
+    %qkv_bytes = index.scale %tokens, %qkv_row_bytes : index, offset -> offset
+    %norm_bytes = index.scale %tokens, %norm_row_bytes : index, offset -> offset
+    %convolved = buffer.alloca<global> align(256) %qkv_bytes : buffer
+    %inverse_norm = buffer.alloca<global> align(256) %norm_bytes : buffer
+    %conv_weight = command.parameter %parameters, "blk.{}.ssm_conv1d.weight"[%layer] : view<10240x4xf32>
+    %weight = command.parameter %parameters, "blk.{}.attn_qkv.weight"[%layer] : view<10240x80x34xi8>
+    %capture_origin = index.scale %tokens, %prefix : index, offset -> offset
+    %threshold = index.constant 128 : index
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %direct = index.cmp ult, %workload_count, %threshold : index
+    %direct_rows = scf.select %direct, %workload_count, %c0 : index
+    %direct_spans = scf.select %direct, %span_count, %c0 : index
+    %fused_rows = scf.select %direct, %c0, %workload_count : index
+    %fused_spans = scf.select %direct, %c0, %span_count : index
+    // Only the direct contraction materializes a raw QKV plane. Its largest
+    // possible extent follows from the same predicate that enables its grid.
+    %direct_limit = index.sub %threshold, %c1 : index
+    %direct_capacity = index.min %tokens, %direct_limit : index
+    %direct_bytes = index.scale %direct_capacity, %qkv_row_bytes : index, offset -> offset
+    // Fused decode: one launch per layer; the chain kernels get empty grids.
+    %fused = func.call pure @flash_next_gdn_decode_fused(%workload_count) : (index) -> (i1)
+    %decode_spans = scf.select %fused, %span_count, %c0 : index
+    %chain_spans = scf.select %fused, %c0, %direct_spans : index
+    %chain_rows = scf.select %fused, %c0, %workload_count : index
+    %finish_spans = scf.select %fused, %c0, %span_count : index
+    // A launch argument must not depend on device-read packet counts (only
+    // grids may), so the QKV projection clears the whole counter plane.
+    %counter_words = index.constant 512 : index
+    // The latency-bound convolution warms the head of the ssm_out weight; the
+    // recurrence between them moves only its own 6 MiB of state.
+    %output_weight = command.parameter %parameters, "blk.{}.ssm_out.weight"[%layer] : view<2560x192x34xi8>
+    %convolve_head = index.constant 16 : index
+    %convolve_chunks = func.call pure @flash_next_decode_prefetch(%workload_count, %convolve_head) : (index, index) -> (index)
+    %sink_bytes = index.constant 16 : offset
+    %sink = buffer.alloca<global> align(16) %sink_bytes : buffer
+    %counter_bytes = index.constant 2048 : offset
+    %counters = buffer.alloca<global> align(256) %counter_bytes : buffer
+    %alpha_weight = command.parameter %parameters, "blk.{}.ssm_alpha.weight"[%layer] : view<48x2560xf32>
+    %beta_weight = command.parameter %parameters, "blk.{}.ssm_beta.weight"[%layer] : view<48x2560xf32>
+    %a = command.parameter %parameters, "blk.{}.ssm_a"[%layer] : view<48xf32>
+    %bias = command.parameter %parameters, "blk.{}.ssm_dt.bias"[%layer] : view<48xf32>
+    %norm_weight = command.parameter %parameters, "blk.{}.ssm_norm.weight"[%layer] : view<128xf32>
+    command.concurrent {
+      command.serial {
+        %qkv = buffer.alloca<global> align(256) %direct_bytes : buffer
+        %width = index.constant 10240 : index
+        kernel.launch @flash_next_project_qkv[%direct_rows, %width](%direct_capacity, %width, %counter_words, %epoch, %input, %weight, %qkv, %counters) : [index, index](index, index, index, buffer, buffer, view<10240x80x34xi8>, buffer, buffer)
+        command.launch @flash_next_capture_inputs[%direct, %prefix, %qkv_extent](%epoch, %qkv, %capture) : [i1, offset, offset](buffer, buffer, buffer)
+        command.concurrent {
+          kernel.launch @flash_next_prefetch[%convolve_chunks](%c0, %output_weight, %sink) : [index](index, view<2560x192x34xi8>, buffer)
+          command.serial {
+            kernel.launch @gdn_convolve[%chain_spans](%direct_capacity, %epoch, %rows, %history_origin, %qkv, %conv_weight, %arena, %convolved, %inverse_norm) : [index](index, buffer, buffer, offset, buffer, view<10240x4xf32>, buffer, buffer, buffer)
+            kernel.launch @gdn_decode[%decode_spans](%direct_capacity, %epoch, %rows, %state_origin, %history_origin, %qkv, %conv_weight, %input, %alpha_weight, %beta_weight, %a, %bias, %norm_weight, %z, %counters, %arena, %arena, %alpha, %beta, %output) : [index](index, buffer, buffer, offset, offset, buffer, view<10240x4xf32>, buffer, view<48x2560xf32>, view<48x2560xf32>, view<48xf32>, view<48xf32>, view<128xf32>, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+          }
+        }
+      }
+      command.launch @flash_next_gdn_fused_convolve[%fused_rows, %fused_spans, %history_origin, %capture_origin](%epoch, %rows, %input, %weight, %conv_weight, %arena, %convolved, %inverse_norm, %capture) : [index, index, offset, offset](buffer, buffer, buffer, view<10240x80x34xi8>, view<10240x4xf32>, buffer, buffer, buffer, buffer)
+    }
+    command.launch @flash_next_gdn_finish[%chain_rows, %finish_spans, %layer, %state_origin](%parameters, %epoch, %rows, %convolved, %inverse_norm, %z, %alpha, %beta, %arena, %output) : [index, index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    // The fused launch publishes alpha/beta itself; capture them afterwards.
+    command.launch @flash_next_capture_inputs[%neural_enabled, %alpha_prefix, %gate_extent](%epoch, %alpha, %capture) : [i1, offset, offset](buffer, buffer, buffer)
+    command.launch @flash_next_capture_inputs[%neural_enabled, %beta_prefix, %gate_extent](%epoch, %beta, %capture) : [i1, offset, offset](buffer, buffer, buffer)
+  } else {
+    %neural_enabled = scalar.constant true : i1
+    %tokens = config.get @flash_next.token_count : index
+    %layer_group_size = index.constant 4 : index
+    %prior_qsa = index.div %layer, %layer_group_size : index
+    %ordinal = index.sub %layer, %prior_qsa : index
+    %transition_bytes = index.constant 20864 : offset
+    %prefix = index.scale %ordinal, %transition_bytes : index, offset -> offset
+    %qkv_extent = index.constant 20480 : offset
+    %gate_extent = index.constant 192 : offset
+    %alpha_prefix = index.add %prefix, %qkv_extent : offset
+    %beta_prefix = index.add %alpha_prefix, %gate_extent : offset
+    command.launch @flash_next_capture_inputs[%neural_enabled, %alpha_prefix, %gate_extent](%epoch, %alpha, %capture) : [i1, offset, offset](buffer, buffer, buffer)
+    command.launch @flash_next_capture_inputs[%neural_enabled, %beta_prefix, %gate_extent](%epoch, %beta, %capture) : [i1, offset, offset](buffer, buffer, buffer)
+    %qkv_row_bytes = index.constant 20480 : offset
+    %norm_row_bytes = index.constant 128 : offset
+    %state_bytes = index.constant 3145728 : offset
+    %history_origin = index.add %state_origin, %state_bytes : offset
+    %qkv_bytes = index.scale %tokens, %qkv_row_bytes : index, offset -> offset
+    %norm_bytes = index.scale %tokens, %norm_row_bytes : index, offset -> offset
+    %convolved = buffer.alloca<global> align(256) %qkv_bytes : buffer
+    %inverse_norm = buffer.alloca<global> align(256) %norm_bytes : buffer
+    %conv_weight = command.parameter %parameters, "blk.{}.ssm_conv1d.weight"[%layer] : view<10240x4xf32>
+    %weight = command.parameter %parameters, "blk.{}.attn_qkv.weight"[%layer] : view<10240x80x34xi8>
+    %capture_origin = index.scale %tokens, %prefix : index, offset -> offset
+    %threshold = index.constant 128 : index
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %direct = index.cmp ult, %workload_count, %threshold : index
+    %direct_rows = scf.select %direct, %workload_count, %c0 : index
+    %direct_spans = scf.select %direct, %span_count, %c0 : index
+    %fused_rows = scf.select %direct, %c0, %workload_count : index
+    %fused_spans = scf.select %direct, %c0, %span_count : index
+    // Only the direct contraction materializes a raw QKV plane. Its largest
+    // possible extent follows from the same predicate that enables its grid.
+    %direct_limit = index.sub %threshold, %c1 : index
+    %direct_capacity = index.min %tokens, %direct_limit : index
+    %direct_bytes = index.scale %direct_capacity, %qkv_row_bytes : index, offset -> offset
+    // The latency-bound convolution warms the head of the ssm_out weight; the
+    // recurrence between them moves only its own 6 MiB of state.
+    %output_weight = command.parameter %parameters, "blk.{}.ssm_out.weight"[%layer] : view<2560x192x34xi8>
+    %convolve_head = index.constant 16 : index
+    %convolve_chunks = func.call pure @flash_next_decode_prefetch(%workload_count, %convolve_head) : (index, index) -> (index)
+    %sink_bytes = index.constant 16 : offset
+    %sink = buffer.alloca<global> align(16) %sink_bytes : buffer
+    command.concurrent {
+      command.serial {
+        %qkv = buffer.alloca<global> align(256) %direct_bytes : buffer
+        %width = index.constant 10240 : index
+        // The chain clears no counters (zero words); the buffer is unused.
+        %no_counters = index.constant 0 : index
+        %unused_bytes = index.constant 256 : offset
+        %unused = buffer.alloca<global> align(256) %unused_bytes : buffer
+        kernel.launch @flash_next_project_qkv[%direct_rows, %width](%direct_capacity, %width, %no_counters, %epoch, %input, %weight, %qkv, %unused) : [index, index](index, index, index, buffer, buffer, view<10240x80x34xi8>, buffer, buffer)
+        command.launch @flash_next_capture_inputs[%direct, %prefix, %qkv_extent](%epoch, %qkv, %capture) : [i1, offset, offset](buffer, buffer, buffer)
+        command.concurrent {
+          kernel.launch @flash_next_prefetch[%convolve_chunks](%c0, %output_weight, %sink) : [index](index, view<2560x192x34xi8>, buffer)
+          kernel.launch @gdn_convolve[%direct_spans](%direct_capacity, %epoch, %rows, %history_origin, %qkv, %conv_weight, %arena, %convolved, %inverse_norm) : [index](index, buffer, buffer, offset, buffer, view<10240x4xf32>, buffer, buffer, buffer)
+        }
+      }
+      command.launch @flash_next_gdn_fused_convolve[%fused_rows, %fused_spans, %history_origin, %capture_origin](%epoch, %rows, %input, %weight, %conv_weight, %arena, %convolved, %inverse_norm, %capture) : [index, index, offset, offset](buffer, buffer, buffer, view<10240x80x34xi8>, view<10240x4xf32>, buffer, buffer, buffer, buffer)
+    }
+    command.launch @flash_next_gdn_finish[%workload_count, %span_count, %layer, %state_origin](%parameters, %epoch, %rows, %convolved, %inverse_norm, %z, %alpha, %beta, %arena, %output) : [index, index, index, offset](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  command.return
+}
