@@ -52,7 +52,7 @@ uv run --quiet python scripts/run_eval.py \
   --skill /path/to/new-skill \
   --evals /path/to/evals.json \
   --output /tmp/new-skill-eval \
-  --model openai-codex/gpt-6.2-sol \
+  --model "$(jq -r '.defaultProvider + "/" + .defaultModel' ~/.pi/agent/settings.json)" \
   --thinking xhigh
 ```
 
