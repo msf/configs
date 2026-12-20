@@ -82,17 +82,26 @@ repo    .pi/agent/prompts/implement-and-review.md  ai-agents/commands/implement-
 repo    .pi/agent/prompts/scout-and-plan.md        ai-agents/commands/scout-and-plan.md
 
 # ── Pi agents
-prepo   .pi/agent/agents/analyst-sol-max.md       agents/pi/analyst-sol-max.md
-repo    .pi/agent/agents/code-reviewer.md         ai-agents/agents/pi/code-reviewer.md
+prepo   .pi/agent/agents/analyst-sol-max.md       agents/pi/analyst-sol-max.md @!liskov
+prepo   .pi/agent/agents/analyst-sol-max.md       agents/pi/analyst-sol-max-codex.md @liskov
+repo    .pi/agent/agents/code-reviewer.md         ai-agents/agents/pi/code-reviewer.md @!liskov
+repo    .pi/agent/agents/code-reviewer.md         ai-agents/agents/pi/code-reviewer-codex.md @liskov
 repo    .pi/agent/agents/doc-reviewer-terra.md    ai-agents/agents/pi/doc-reviewer-terra.md @!liskov
 repo    .pi/agent/agents/doc-reviewer-terra.md    ai-agents/agents/pi/doc-reviewer-terra-direct.md @liskov
-prepo   .pi/agent/agents/doc-style-reviewer-sol.md agents/pi/doc-style-reviewer-sol.md
-repo    .pi/agent/agents/planner.md               ai-agents/agents/pi/planner.md
-repo    .pi/agent/agents/scout.md                 ai-agents/agents/pi/scout.md
-repo    .pi/agent/agents/skill-applier.md         ai-agents/agents/pi/skill-applier.md
-repo    .pi/agent/agents/ste-distiller-sol.md      ai-agents/agents/pi/ste-distiller-sol.md
-repo    .pi/agent/agents/worker.md                ai-agents/agents/pi/worker.md
-repo    .pi/agent/agents/worker-xhigh.md          ai-agents/agents/pi/worker-xhigh.md
+prepo   .pi/agent/agents/doc-style-reviewer-sol.md agents/pi/doc-style-reviewer-sol.md @!liskov
+prepo   .pi/agent/agents/doc-style-reviewer-sol.md agents/pi/doc-style-reviewer-sol-codex.md @liskov
+repo    .pi/agent/agents/planner.md               ai-agents/agents/pi/planner.md @!liskov
+repo    .pi/agent/agents/planner.md               ai-agents/agents/pi/planner-codex.md @liskov
+repo    .pi/agent/agents/scout.md                 ai-agents/agents/pi/scout.md @!liskov
+repo    .pi/agent/agents/scout.md                 ai-agents/agents/pi/scout-codex.md @liskov
+repo    .pi/agent/agents/skill-applier.md         ai-agents/agents/pi/skill-applier.md @!liskov
+repo    .pi/agent/agents/skill-applier.md         ai-agents/agents/pi/skill-applier-codex.md @liskov
+repo    .pi/agent/agents/ste-distiller-sol.md      ai-agents/agents/pi/ste-distiller-sol.md @!liskov
+repo    .pi/agent/agents/ste-distiller-sol.md      ai-agents/agents/pi/ste-distiller-sol-codex.md @liskov
+repo    .pi/agent/agents/worker.md                ai-agents/agents/pi/worker.md @!liskov
+repo    .pi/agent/agents/worker.md                ai-agents/agents/pi/worker-codex.md @liskov
+repo    .pi/agent/agents/worker-xhigh.md          ai-agents/agents/pi/worker-xhigh.md @!liskov
+repo    .pi/agent/agents/worker-xhigh.md          ai-agents/agents/pi/worker-xhigh-codex.md @liskov
 
 # ── Work-laptop resources. Keep personal hosts free of work integrations.
 pskill  datashare-add-table @liskov
