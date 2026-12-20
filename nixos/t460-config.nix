@@ -51,7 +51,6 @@ in
       efibootmgr
       file
       gcc
-      ghostty.terminfo
       git
       gnumake
       go
@@ -104,6 +103,10 @@ in
   services.timesyncd.enable = true;
   services.fwupd.enable = true;
   services.tailscale.enable = true;
+
+  # Terminfo for every terminal in nixpkgs (kitty, ghostty, ...), so ssh from
+  # any of them gets working line editing.
+  environment.enableAllTerminfo = true;
   services.printing.enable = true;
 
   services.displayManager.gdm.enable = true;

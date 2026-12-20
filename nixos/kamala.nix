@@ -214,6 +214,10 @@
   services.fwupd.enable = true;
   services.tailscale.enable = true;
 
+  # Terminfo for every terminal in nixpkgs (kitty, ghostty, ...), so ssh from
+  # any of them gets working line editing.
+  environment.enableAllTerminfo = true;
+
 
   # Enable the X11 windowing system.
   services.xserver = {
