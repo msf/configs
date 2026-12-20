@@ -1,7 +1,7 @@
 {
-  "lastChangelogVersion": "1.8.0",
+  "lastChangelogVersion": "1.10.0",
   "defaultProvider": "local",
-  "defaultModel": "qwen38-27b",
+  "defaultModel": "qwen4",
   "defaultThinkingLevel": "xhigh",
   "hideThinkingBlock": false,
   "quietStartup": true,
@@ -30,7 +30,8 @@
   },
   "enabledModels": [
     "local/qwen38-27b",
-    "local/qwen4-moe"
+    "local/qwen4-moe",
+    "local/qwen4"
   ],
   "skills": [
     "~/.pi/agent/skills"

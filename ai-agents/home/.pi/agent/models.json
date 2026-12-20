@@ -32,6 +32,15 @@
           "reasoning": true,
           "contextWindow": 131072,
           "maxTokens": 32768
+        },
+        {
+          "id": "qwen4",
+          "name": "Qwen4 35B-A3B IQ4R-V4 (radiance)",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "contextWindow": 278528,
+          "maxTokens": 32768,
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
         }
       ]
     }
