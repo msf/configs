@@ -135,6 +135,9 @@ bindsym $mod+p exec ~/play/dictate/scripts/toggle-dictate.sh toggle
 ## Session // Screenshot Region // <Ctrl><Shift> 3 ##
 bindsym Ctrl+Shift+3 exec grimshot --notify savecopy anything
 
+## Session // Screenshot Region // <Ctrl><Shift> 4 ##
+bindsym Ctrl+Shift+4 exec grimshot --notify savecopy anything
+
 ## Session // Screenshot Region // PrtScr ##
 bindsym Print exec grimshot --notify savecopy anything
 
