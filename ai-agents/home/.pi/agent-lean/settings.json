@@ -1,7 +1,7 @@
 {
   "lastChangelogVersion": "1.10.0",
   "defaultProvider": "local",
-  "defaultModel": "qwen4",
+  "defaultModel": "muse-glimmer-1.5",
   "defaultThinkingLevel": "xhigh",
   "hideThinkingBlock": false,
   "quietStartup": true,
@@ -23,13 +23,18 @@
   "compaction": {
     "enabled": true,
     "reserveTokens": 32768,
-    "keepRecentTokens": 49152
+    "keepRecentTokens": 49152,
+    "modelOverrides": {
+      "local/qwen4": { "reserveTokens": 49152 },
+      "local/muse-glimmer-1.5": { "reserveTokens": 49152 }
+    }
   },
   "branchSummary": {
     "reserveTokens": 32768
   },
   "enabledModels": [
     "local/qwen38-27b",
+    "local/muse-glimmer-1.5",
     "local/qwen4-moe",
     "local/qwen4"
   ],

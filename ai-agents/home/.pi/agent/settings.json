@@ -7,7 +7,11 @@
   "compaction": {
     "enabled": true,
     "reserveTokens": 13601,
-    "keepRecentTokens": 20000
+    "keepRecentTokens": 20000,
+    "modelOverrides": {
+      "local/qwen4": { "reserveTokens": 49152 },
+      "local/muse-glimmer-1.5": { "reserveTokens": 49152 }
+    }
   },
   "enabledModels": [
     "openai-codex/gpt-6.2-astra",
@@ -15,6 +19,7 @@
     "openai-codex/gpt-6.2-sol",
     "claude-bridge/claude-sonnet-5-5",
     "local/qwen38-27b",
+    "local/muse-glimmer-1.5",
     "local/qwen4-moe",
     "local/qwen4",
     "openai-codex/gpt-6.1-terra",
@@ -44,7 +49,8 @@
     "claude-bridge/claude-fable-5-1": "high",
     "openai-codex/gpt-5.6-sol": "xhigh",
     "openai-codex/gpt-6.2-astra": "high",
-    "local/qwen4": "xhigh"
+    "local/qwen4": "xhigh",
+    "local/muse-glimmer-1.5": "xhigh"
   },
   "notices": {
     "cacheMisses": true,
