@@ -9,12 +9,14 @@ let
   syncScript = ./wiki-sync/wiki_sync.py;
   config = pkgs.writeText "wiki-sync.json" (builtins.toJSON {
     roots = [ "${home}/wiki" "ssh://miguel@192.168.1.15//media/simple/wiki" ];
+    # Prefer home LAN (works on work Tailscale); fall back to Tailscale MagicDNS when off-LAN on personal tailnet.
+    remote_hosts = [ "192.168.1.15" "hopper" ];
     inherit state;
     unison = "${pkgs.unison}/bin/unison";
     servercmd = "/home/miguel/.local/lib/wiki-sync/unison-server";
     ssh_identity = "${state}/id_ed25519";
     python_command = [ "${pkgs.python3}/bin/python3" ];
-    pi_command = [ "${home}/.local/bin/pi" ];
+    pi_command = [ "${home}/.pi/agent/bin/pi" ];
     # Claude models via pi are unreliable here; Codex Sol/Astra are refused on a ChatGPT account.
     model = "openai-codex/gpt-6-luna";
     max_attempts = 2;

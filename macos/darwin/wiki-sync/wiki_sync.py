@@ -17,6 +17,8 @@ import traceback
 import uuid
 
 SCHEMA = 1
+SSH_ROOT_RE = re.compile(r'^ssh://([^/@]+@)?([^/:]+)(?::(\d+))?(/.*)$')
+DEFAULT_REMOTE_PROBE_TIMEOUT_SECONDS = 3
 # raw/ is Hopper's uncurated import area (includes third-party contacts and a secrets note); Git state stays per machine.
 IGNORES = ['Name .git', 'Name .gitignore', 'Name .obsidian', 'Name .DS_Store', 'Name .wiki-sync-root',
            'Name CONTAINER_BOOT.md', 'Name SETTINGS.md', 'Path Library', 'Path raw',
@@ -68,13 +70,19 @@ def load_config(path):
     config = load_json(path)
     if len(config['roots']) != 2 or not Path(config['roots'][0]).is_dir():
         raise ValueError('Expected two roots and an existing first local root')
+    if 'remote_hosts' in config:
+        hosts = config['remote_hosts']
+        if not isinstance(hosts, list) or not hosts or not all(isinstance(h, str) and h.strip() and not any(c.isspace() for c in h) for h in hosts):
+            raise ValueError('remote_hosts must be a non-empty list of hostnames or IPs')
+        if not SSH_ROOT_RE.fullmatch(config['roots'][1]):
+            raise ValueError('remote_hosts requires an ssh:// second root')
     config['state'] = str(Path(config['state']).expanduser().resolve())
     Path(config['state']).mkdir(parents=True, exist_ok=True, mode=0o700)
     return config
 
 
-def run_command(argv, *, timeout, env=None):
-    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+def run_command(argv, *, timeout, env=None, stdin=None):
+    process = subprocess.Popen(argv, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True, env=env)
     try:
         stdout, stderr = process.communicate(timeout=timeout)
@@ -243,19 +251,57 @@ def resolve_job(config, metadata):
             job.update(status='ready', method='llm', merged=digest(content.encode()), reason=answer['reason'])
     except (ValueError, UnicodeError) as error:
         job.update(status='held', reason='Invalid model output: ' + str(error)[:160])
-    except (RuntimeError, subprocess.TimeoutExpired):
+    except (RuntimeError, subprocess.TimeoutExpired, OSError):
         job.update(status='pending' if job['attempts'] < config['max_attempts'] else 'held', reason='Resolver unavailable or timed out; originals retained')
     save_json(metadata, job)
     return True
 
 
-def unison_args(config, config_path):
+def probe_ssh_host(config, target, port):
+    """Return True when the SSH target authenticates and exits cleanly on EOF."""
+    probe_timeout = int(config.get('remote_probe_timeout_seconds', DEFAULT_REMOTE_PROBE_TIMEOUT_SECONDS))
+    argv = ['ssh', '-T', '-F', '/dev/null', '-oBatchMode=yes',
+            f'-oConnectTimeout={probe_timeout}', '-oControlPath=none']
+    if port:
+        argv += ['-p', port]
+    if config.get('ssh_identity'):
+        argv += ['-oIdentitiesOnly=yes', '-i', config['ssh_identity']]
+    argv += [target, 'true']
+    try:
+        code, _, _ = run_command(argv, timeout=probe_timeout + 2, stdin=subprocess.DEVNULL)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return code == 0
+
+
+def select_remote_root(config):
+    """Pick the first reachable host from remote_hosts; fall back to roots[1]."""
+    remote = config['roots'][1]
+    hosts = config.get('remote_hosts')
+    if not hosts:
+        return remote
+    match = SSH_ROOT_RE.fullmatch(remote)
+    if not match:
+        return remote
+    user_part, _, port, path_part = match.groups()
+    user_prefix = user_part or ''
+    port_suffix = ':' + port if port else ''
+    for host in hosts:
+        if probe_ssh_host(config, user_prefix + host, port):
+            return f'ssh://{user_prefix}{host}{port_suffix}{path_part}'
+    return remote
+
+
+def unison_args(config, config_path, remote_root=None):
     hook = shlex.join(config['python_command'] + [str(Path(__file__).resolve()), '--config', str(config_path), 'merge', '--']) + ' PATH'
-    args = [config['unison'], *config['roots'], '-ui', 'text', '-batch', '-auto', '-terse', '-dumbtty', '-log=false', '-confirmbigdel', '-perms', '0', '-dontchmod', '-fastcheck', 'false', '-backup', 'Name *', '-backupcurr', 'Name *', '-backuploc', 'central', '-maxbackups', '100', '-merge', 'Name *.md -> ' + hook]
+    roots = [config['roots'][0], remote_root or config['roots'][1]]
+    # -rsrc false avoids copying macOS Finder/AppleDouble xattrs (._wiki) onto Hopper's /media/simple.
+    args = [config['unison'], *roots, '-ui', 'text', '-batch', '-auto', '-terse', '-dumbtty', '-log=false', '-confirmbigdel', '-perms', '0', '-dontchmod', '-rsrc', 'false', '-fastcheck', 'false', '-backup', 'Name *', '-backupcurr', 'Name *', '-backuploc', 'central', '-maxbackups', '100', '-merge', 'Name *.md -> ' + hook]
     for pattern in IGNORES:
         args += ['-ignore', pattern]
     if config.get('servercmd'):
-        sshargs = '-oBatchMode=yes -oConnectTimeout=10 -oServerAliveInterval=15 -oServerAliveCountMax=2 -oControlPath=none'
+        # -F /dev/null keeps headless launchd syncs insulated from interactive ~/.ssh/config options (e.g. SetEnv TERM=${TERM}).
+        sshargs = '-F /dev/null -oBatchMode=yes -oConnectTimeout=10 -oServerAliveInterval=15 -oServerAliveCountMax=2 -oControlPath=none'
         if config.get('ssh_identity'):
             sshargs += ' -oIdentitiesOnly=yes -i ' + config['ssh_identity']
         args += ['-servercmd', config['servercmd'], '-sshargs', sshargs]
@@ -284,7 +330,9 @@ def sync(config, config_path, resolve):
         save_json(state / 'status.json', report)
         code = 4
         try:
-            code, stdout, stderr = run_command(unison_args(config, config_path), timeout=config['sync_timeout_seconds'], env=env)
+            remote_root = select_remote_root(config)
+            report['remote_root'] = remote_root
+            code, stdout, stderr = run_command(unison_args(config, config_path, remote_root), timeout=config['sync_timeout_seconds'], env=env)
             (run / 'mechanical.log').write_bytes(stdout + stderr)
             if resolve and code in (0, 1, 2):
                 current = [path for path, job in conflict_jobs(state) if job.get('last_seen_run') == run_id]
@@ -293,7 +341,7 @@ def sync(config, config_path, resolve):
                         break
                     report['llm_calls'] += int(resolve_job(config, path))
                 if any(load_json(path)['status'] == 'ready' for path in current):
-                    code, stdout, stderr = run_command(unison_args(config, config_path), timeout=config['sync_timeout_seconds'], env=env)
+                    code, stdout, stderr = run_command(unison_args(config, config_path, remote_root), timeout=config['sync_timeout_seconds'], env=env)
                     (run / 'apply.log').write_bytes(stdout + stderr)
             if code == 0:
                 for path, job in conflict_jobs(state):
