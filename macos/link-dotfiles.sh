@@ -24,6 +24,7 @@ LINKS="
 .config/ghostty/config              ghostty/config
 .config/nvim                        nvim
 .config/kitty/kitty.conf            kitty/kitty.conf
+.config/rodeo/config.toml           rodeo/config.toml
 bin/claude.sh                       bin/claude.sh
 bin/dos2unix                        bin/dos2unix
 bin/finddup.pl                      bin/finddup.pl

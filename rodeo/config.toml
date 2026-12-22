@@ -1,0 +1,63 @@
+# Shared rodeo config across liskov, fw13, and hopper.
+# Validate with: rodeo config check
+# Reload live:   prefix+shift+r
+
+[theme]
+name = "terminal"
+auto_switch = false
+
+[terminal]
+new_cwd = "follow"
+kitty_graphics = true
+
+[keys]
+prefix = "ctrl+b"
+
+# Core tmux muscle memory
+new_tab = "prefix+c"
+next_tab = "prefix+n"
+previous_tab = "prefix+p"
+switch_tab = "prefix+1..9"
+rename_tab = ["prefix+comma", "prefix+shift+t"]
+detach = ["prefix+d", "prefix+q"]
+
+# Splits: both tmux (% / ") and mnemonic (| / - / v)
+split_vertical = ["prefix+|", "prefix+percent", "prefix+v"]
+split_horizontal = ["prefix+minus", "prefix+double_quote"]
+
+# Pane navigation, zoom, resize, close
+focus_pane_left = ["prefix+h", "prefix+left"]
+focus_pane_down = ["prefix+j", "prefix+down"]
+focus_pane_up = ["prefix+k", "prefix+up"]
+focus_pane_right = ["prefix+l", "prefix+right"]
+swap_pane_left = "prefix+shift+h"
+swap_pane_down = "prefix+shift+j"
+swap_pane_up = "prefix+shift+k"
+swap_pane_right = "prefix+shift+l"
+zoom = "prefix+z"
+resize_mode = "prefix+r"
+close_pane = "prefix+x"
+
+# Scroll & copy: wheel scrolls directly; prefix+e edits scrollback in $EDITOR
+copy_mode = "prefix+["
+edit_scrollback = "prefix+e"
+remote_image_paste = "ctrl+v"
+
+# Workspaces, agents, machines
+workspace_picker = "prefix+w"
+goto = "prefix+g"
+machines = "prefix+m"
+toggle_sidebar = "prefix+b"
+reload_config = "prefix+shift+r"
+
+[ui]
+status_indicators = "symbols"
+mouse_capture = true
+copy_on_select = true
+pane_scrollbars = true
+prompt_new_tab_name = false
+show_agent_labels_on_pane_borders = true
+tab_bar_right = [
+  { type = "zoom" },
+  { type = "hostname" },
+]
