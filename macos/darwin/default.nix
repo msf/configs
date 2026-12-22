@@ -5,6 +5,7 @@
     ./packages.nix
     ./homebrew.nix
     ./defaults.nix
+    ./sshd.nix
     ./wiki-sync.nix
   ];
 

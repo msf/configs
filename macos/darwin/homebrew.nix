@@ -23,6 +23,7 @@
       "go"
       "mise"
       "pgcli"
+      "yubikey-agent" # Upstream nixpkgs-unstable is still on 0.1.6; 0.2.0 adds PIV Slot 84/82 (P-384 + ML-DSA-44).
       "yt-dlp"
     ];
 
