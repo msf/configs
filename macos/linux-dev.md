@@ -93,15 +93,10 @@ Read-only access still lets guest processes read any secrets in these directorie
 
 ## SSH and GitHub
 
-This trusted development VM forwards the Mac's SSH agent. Private keys stay on
-the Mac. Guest processes, including root, can use the forwarded identities while
-the agent is available. Do not extend forwarding to disposable test guests.
-
-Load the Mac identities through Keychain if needed:
-
-```sh
-ssh-add --apple-use-keychain ~/.ssh/id_ed25519 ~/.ssh/id_ed25519_fw13
-```
+This trusted development VM forwards the Mac's SSH agent. The private key
+stays on the hardware token. Guest processes, including root, can use the
+forwarded identities while the agent is available. Do not extend forwarding
+to disposable test guests.
 
 Lima exposes the forwarded agent at `/run/host-services/ssh-auth.sock` in the
 guest. If an existing tmux session has a stale agent path, set it there:

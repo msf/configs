@@ -179,14 +179,8 @@ Use Tailscale plus ordinary OpenSSH to connect directly to the home server.
 The existing laptop must not be required as a relay. Keep hostnames, addresses,
 access rules, and private SSH configuration outside this public handoff.
 
-Multiple keys can remain loaded in the SSH agent. Do not require per-host identity
-selection unless account ambiguity or authentication-attempt limits make it useful.
+Select the hardware agent for each host with `IdentityAgent` in `~/.ssh/config`.
 Keep the wiki-sync identity restricted separately from interactive access.
-
-Use Apple's OpenSSH integration with the login keychain for key passphrases. Private
-key files remain under `~/.ssh`; Keychain does not replace those files. Keep shared
-SSH configuration compatible with Linux by ignoring the Apple-only `UseKeychain`
-option there.
 
 Enable connection multiplexing with a private `~/.ssh/cm` directory. Enable agent
 forwarding for explicitly trusted hosts where remote Git or SSH needs it, not for

@@ -25,14 +25,10 @@ Commit the generated `flake.lock`.
 ~/configs/macos/link-dotfiles.sh
 ```
 
-## 3. SSH keys in the login keychain
+## 3. SSH hardware keys
 
-One time; enter each passphrase once. Afterwards `ssh` loads the keys from
-Keychain without prompting, including after a reboot.
-
-```bash
-ssh-add --apple-use-keychain ~/.ssh/id_ed25519 ~/.ssh/id_ed25519_fw13
-```
+Select the hardware agent for each host with `IdentityAgent` in `~/.ssh/config`.
+Connect the YubiKey before you test the connection.
 
 Bitwarden stays for passwords only:
 
@@ -91,7 +87,8 @@ workspace has no native macOS/Rectangle equivalent.
 
 ## 7. Git over SSH
 
-After step 3, add `~/.ssh/id_ed25519.pub` to GitHub if it is not there, then:
+Register the hardware key's public key with GitHub. Verify access with
+`ssh -T git@github.com` before switching the remote:
 
 ```bash
 git -C ~/configs remote set-url origin git@github.com:msf/configs.git
