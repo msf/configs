@@ -1,7 +1,7 @@
 {
   "lastChangelogVersion": "1.8.0",
   "defaultProvider": "local",
-  "defaultModel": "qwen38-27b",
+  "defaultModel": "qwen4-moe",
   "defaultThinkingLevel": "high",
   "hideThinkingBlock": false,
   "quietStartup": true,
@@ -22,15 +22,16 @@
   },
   "compaction": {
     "enabled": true,
-    "reserveTokens": 32768,
-    "keepRecentTokens": 49152
+    "reserveTokens": 8192,
+    "keepRecentTokens": 12288
   },
   "branchSummary": {
-    "reserveTokens": 32768
+    "reserveTokens": 8192
   },
   "enabledModels": [
-    "local/qwen38-27b",
-    "local/qwen4-moe"
+    "local/qwen4-moe",
+    "local/ink2mini-cyber",
+    "local/qwen38-27b"
   ],
   "skills": [
     "~/.pi/agent/skills"

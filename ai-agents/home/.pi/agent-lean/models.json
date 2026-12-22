@@ -1,7 +1,7 @@
 {
   "providers": {
     "local": {
-      "baseUrl": "http://127.0.0.1:8090/v1",
+      "baseUrl": "http://127.0.0.1:1090/v1",
       "api": "openai-completions",
       "apiKey": "llama-swap",
       "compat": {
@@ -21,11 +21,21 @@
           "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
         },
         {
-          "id": "qwen4-moe",
-          "name": "Qwen4 35B-A3B UD-IQ4_XS + MTP (reasoning)",
+          "id": "ink2mini-cyber",
+          "name": "Inkling-2-Mini Cyber IQ4_NL",
           "reasoning": true,
+          "input": ["text"],
+          "contextWindow": 32768,
+          "maxTokens": 8192,
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+        },
+        {
+          "id": "qwen4-moe",
+          "name": "Qwen4 35B-A3B UD-Q4_K_XL + MTP (reasoning)",
+          "reasoning": true,
+          "input": ["text", "image"],
           "contextWindow": 131072,
-          "maxTokens": 32768,
+          "maxTokens": 8192,
           "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
         }
       ]

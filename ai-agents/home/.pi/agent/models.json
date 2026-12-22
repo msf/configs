@@ -2,13 +2,14 @@
   "providers": {
     "openai-codex": {
       "modelOverrides": {
-        "gpt-5.6-sol":   { "contextWindow": 258400 },
-        "gpt-5.6-terra": { "contextWindow": 258400 },
-        "gpt-5.6-luna":  { "contextWindow": 258400 }
+        "gpt-6.3-astra": { "contextWindow": 768000 },
+        "gpt-6.2-sol":   { "contextWindow": 768000 },
+        "gpt-6.1-terra": { "contextWindow": 768000 },
+        "gpt-6-luna":  { "contextWindow": 768000 }
       }
     },
     "local": {
-      "baseUrl": "http://127.0.0.1:8090/v1",
+      "baseUrl": "http://127.0.0.1:1090/v1",
       "api": "openai-completions",
       "apiKey": "llama-swap",
       "compat": {
@@ -27,11 +28,20 @@
           "maxTokens": 32768
         },
         {
-          "id": "qwen4-moe",
-          "name": "Qwen4 35B-A3B UD-IQ4_XS + MTP (reasoning)",
+          "id": "ink2mini-cyber",
+          "name": "Inkling-2-Mini Cyber IQ4_NL",
           "reasoning": true,
+          "input": ["text"],
+          "contextWindow": 32768,
+          "maxTokens": 8192
+        },
+        {
+          "id": "qwen4-moe",
+          "name": "Qwen4 35B-A3B UD-Q4_K_XL + MTP (reasoning)",
+          "reasoning": true,
+          "input": ["text", "image"],
           "contextWindow": 131072,
-          "maxTokens": 32768
+          "maxTokens": 8192
         }
       ]
     }
