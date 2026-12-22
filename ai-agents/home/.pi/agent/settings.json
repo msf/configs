@@ -59,7 +59,8 @@
     "reasoningDrops": true
   },
   "extensionChangelogVersions": {
-    "{\"source\":\"npm:@narumitw/pi-goal\",\"scope\":\"user\"}": "0.55.12",
+    "{\"source\":\"npm:@narumitw/pi-goal\",\"scope\":\"user\"}": "0.58.3",
     "{\"source\":\"npm:pi-subagent-manager\",\"scope\":\"user\"}": "1.24.0"
-  }
+  },
+  "radiusIntroShown": true
 }

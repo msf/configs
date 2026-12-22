@@ -69,7 +69,8 @@ repo    .claude/agents/skill-applier.md  ai-agents/agents/claude/skill-applier.m
 mirror  .pi/agent/settings.json @!liskov
 repo    .pi/agent/settings.json ai-agents/hosts/liskov/pi-settings.json @liskov
 mirror  .pi/agent/models.json @liskov
-repo    .pi/agent/models.json ai-agents/hosts/personal/pi-models.json @!liskov
+repo    .pi/agent/models.json ai-agents/hosts/personal/pi-models.json @hopper
+pmirror .pi/agent/models.json @fw13
 
 # ── Pi extensions
 repo    .pi/agent/extensions/context-meter.ts    ai-agents/tools/extensions/context-meter.ts
@@ -111,9 +112,11 @@ home    .pi/agent-lean/mcp.json .pi/agent/mcp.json @liskov
 
 # ── pi-lean local-model profile
 mirror  .pi/agent-lean/settings.json @liskov
-repo    .pi/agent-lean/settings.json ai-agents/hosts/personal/pi-lean-settings.json @!liskov
+repo    .pi/agent-lean/settings.json ai-agents/hosts/personal/pi-lean-settings.json @hopper
+pmirror .pi/agent-lean/settings.json @fw13
 mirror  .pi/agent-lean/models.json @liskov
-repo    .pi/agent-lean/models.json ai-agents/hosts/personal/pi-lean-models.json @!liskov
+repo    .pi/agent-lean/models.json ai-agents/hosts/personal/pi-lean-models.json @hopper
+pmirror .pi/agent-lean/models.json @fw13
 home    .pi/agent-lean/AGENTS.md              .pi/agent/AGENTS.md
 home    .pi/agent-lean/auth.json              .pi/agent/auth.json
 home    .pi/agent-lean/agents                 .pi/agent/agents

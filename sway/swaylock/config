@@ -1,5 +1,5 @@
 # swaylock config — see swaylock(1)
-ignore-empty-password
+# no ignore-empty-password: empty Enter must reach PAM to trigger the fingerprint prompt
 show-failed-attempts
 daemonize
 
