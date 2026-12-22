@@ -26,6 +26,8 @@ bin/llama-server
 bin/nohup.out
 bin/ntn
 bin/nvim
+# On hosts where ~/bin points here, the agent manifest links this private wrapper.
+/bin/rail-pr
 bin/rpk
 bin/sim
 bin/sops
