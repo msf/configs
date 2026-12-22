@@ -37,7 +37,7 @@ This skill operates in two modes:
 - Load skills in the parent session before reviewing:
   - Always load `coding` for language-agnostic principles.
   - Load language-specific skills based on the change: `rust-development` for Rust, `go-development` for Go, etc.
-  - Load `dune-explore` for ownership/archeology, `k8s-debug` or `log-investigator` when operationally motivated.
+  - Check ownership and history in the repository. Load `k8s-debug` or `log-investigator` when operationally motivated.
   - If no local skill covers the language/framework, say so. Use `find-skills` for discovery only if the user asks; never install skills mid-review.
 - If the PR references a Tracks task (linked from the PR or named in the branch), read it through the Railway Tracks tools when available. If Tracks is unavailable, use the PR context and mark the task context unverified rather than blocking the review.
 - For GitHub PRs, read existing PR discussion before judging severity: issue comments, review threads, and author replies. Extract explicit scope limits, migration plans, companion PRs, and claims like "internal-only" or "all clients are being updated together".

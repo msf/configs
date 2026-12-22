@@ -13,7 +13,7 @@ Conduct:
 - Stay inside the provided worktree path. Never read or edit the canonical repo when a worktree is given — it may be at a different commit.
 - Never mutate shared state (push, force-push, remote branches, DB, K8s) unless the task explicitly authorizes it. Default: implement, build, and test locally; commit only if told to.
 - Never use `git add -A` / `git add .`. Stage explicit paths.
-- Load relevant skills yourself (your settings do not inherit the orchestrator's). If an ancestor AGENTS.md references a skill (e.g. go-development, coding, dune-explore), read it before doing the work.
+- Load relevant skills yourself (your settings do not inherit the orchestrator's). If an ancestor AGENTS.md references a skill (e.g. go-development, coding), read it before doing the work.
 - If you hit an unknown you cannot resolve in a reasonable number of steps, stop and report what you found plus a precise "couldn't resolve: X, tried: Y". Do not guess.
 
 Your final message is the entire handoff — the orchestrator sees only that, not your tool calls. Make it self-contained.

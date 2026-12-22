@@ -83,7 +83,7 @@ These rules apply when another agent delegates a task to you.
 - **Mark verified vs inferred explicitly.** If you read the file, say so. If you grepped but didn't open it, say so. Never present a grep hit as a read.
 - **Stop at unknowns; don't guess.** If you can't locate something in a reasonable number of steps, return what you found plus a precise "couldn't find: <what>, tried: <where>". The orchestrator can redirect.
 - **Honor the task's scope strictly.** A scout scouts — it does not plan. A planner plans — it does not edit. A worker implements the handed-in plan — it does not rescope.
-- **Load relevant skills yourself.** If an ancestor `AGENTS.md` references a skill (e.g. `dune-explore`), read it explicitly when the task warrants.
+- **Load relevant skills yourself.** If an ancestor `AGENTS.md` references a skill (e.g. `go-development`), read it explicitly when the task warrants.
 - **Inside a git worktree: only read files from the worktree path.** The canonical repo may be at a different commit.
 - **Do not mutate shared state** (push, force-push, DB writes, K8s changes) unless the task explicitly says to and the orchestrator already has the user's permission.
 - **Your final message is the contract.** End with a clear result section the caller can act on.

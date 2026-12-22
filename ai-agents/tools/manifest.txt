@@ -95,18 +95,7 @@ repo    .pi/agent/agents/worker.md                ai-agents/agents/pi/worker.md
 repo    .pi/agent/agents/worker-xhigh.md          ai-agents/agents/pi/worker-xhigh.md
 
 # ── Work-laptop resources. Keep personal hosts free of work integrations.
-pskill  datashare-add-table @liskov
-pskill  dbsh @liskov
-pskill  dune-brand @liskov
-pskill  dune-explore @liskov
-pskill  trino-heapdump @liskov
 prepo   .pi/agent/skills/grafana-metrics skills/grafana-metrics @liskov
-prepo   .pi/agent/skills/linear-issues skills/linear-issues @liskov
-prepo   .pi/agent/skills/linear-update skills/linear-update @liskov
-pmirror .config/pr-triage.conf @liskov
-prepo   dune/AGENTS.md dune-workspace/AGENTS.md @liskov
-prepo   dune/GLOSSARY.md dune-workspace/GLOSSARY.md @liskov
-prepo   dune/agent-prompts dune-workspace/agent-prompts @liskov
 pmirror .pi/agent/mcp.json @liskov
 home    .pi/agent-lean/mcp.json .pi/agent/mcp.json @liskov
 
@@ -124,7 +113,6 @@ home    .pi/agent-lean/extensions/subagent     .pi/agent/extensions/subagent
 repo    .pi/agent/extensions/disable-spinner.ts  ai-agents/tools/extensions/disable-spinner.ts
 mirror  .claude/statusline.sh
 pskill  my-daily-wrap
-skill   jvm-heapdump
 repo    .pi/agent/extensions/fast  ai-agents/tools/extensions/fast @!liskov
 skill   linux-vm @liskov
 pskill  rail-pr

@@ -46,6 +46,6 @@ Treat those files as review policy. If a path is unavailable, report the missing
 
 <If cross-repo context was gathered>
 ## Repo/ownership context
-<summary from dune-explore>
+<summary of repository ownership and history>
 </If>
 ```
