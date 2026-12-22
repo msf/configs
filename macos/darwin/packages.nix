@@ -40,6 +40,7 @@ in
   environment.systemPackages = with pkgs; [
     # shell and terminal
     bash # macOS ships bash 3.2; repo scripts use `#!/usr/bin/env bash`
+    openssh # upstream 10.6+: built-in FIDO2 (libfido2), ssh-mldsa44-ed25519, works with /usr/lib/ssh-keychain.dylib
     tmux
     mosh
     eza
