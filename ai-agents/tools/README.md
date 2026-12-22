@@ -108,7 +108,7 @@ Without the private clone, `apply.sh` skips unavailable private entries; public 
 
 `tools/package-patches.txt` lists patches to installed Pi npm packages, one `<hostname -s> <package> <base-version> <patch>` line per host; `tools/patches/` holds the patches (`-p1` from the package root). `apply.sh` runs `package-patches.sh`, so a re-sync, reinstall, or `pi update` that restores the same version gets the patch back, and `apply.sh --verify` fails when it is missing. If the installed version moves past the entry's base version, the patch is not applied: check whether upstream took the fix, then drop the entry or rebase the patch. Hosts without an entry are untouched.
 
-Current entry: `pi-claude-bridge` 0.9.3, so claude-bridge subagent children run under `pi-subagent-manager` (upstream PR https://github.com/elidickinson/pi-claude-bridge/pull/239). Test with `bash tools/package-patches.test.sh`.
+Test with `bash tools/package-patches.test.sh`.
 
 ## Public/private boundary
 
