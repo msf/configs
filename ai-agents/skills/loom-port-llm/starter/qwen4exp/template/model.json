@@ -1,0 +1,940 @@
+{
+ "$schema": "https://raw.githubusercontent.com/ROCm/hrx-system/main/loom/py/loom/model/model-card.v1.schema.json",
+ "schema_version": 1,
+ "model": {
+  "id": "Qwen/Qwen3.8-Flash-Next",
+  "name": "Qwen3.8 Flash-Next",
+  "description": "Quantized 48-layer text and image-conditioned model with recurrent and sparse attention, mixture-of-experts layers, and optional MTP.",
+  "origin": {
+   "kind": "hf",
+   "repository": "Qwen/Qwen3.8-Flash-Next",
+   "revision": "de4b8e4d43b917e7706784d8bb445c9af86a3540"
+  },
+  "license": "Qwen Community License 1.0"
+ },
+ "origins": {
+  "checkpoint": {
+   "kind": "hf",
+   "repository": "Qwen/Qwen3.8-Flash-Next",
+   "revision": "de4b8e4d43b917e7706784d8bb445c9af86a3540"
+  },
+  "quantized": {
+   "kind": "hf",
+   "repository": "unsloth/Qwen3.8-Flash-Next-GGUF",
+   "revision": "d96201194f103c906994f283f504209dc8d2a10c"
+  }
+ },
+ "programs": {
+  "source": {
+   "directory": "program",
+   "origin": "./",
+   "inputs": [
+    {
+     "data": [
+      "program/weights.loom"
+     ],
+     "path": "program/ple_prepare.loom"
+    },
+    {
+     "data": [
+      "program/weights.loom"
+     ],
+     "path": "program/prepare.loom"
+    },
+    "program/shared/program/text/qwen3_8/chat.loom",
+    "program/identity.loom"
+   ],
+   "libraries": [
+    "program/attention.loom",
+    "program/epoch.loom",
+    "program/ffn.loom",
+    "program/head.loom",
+    "program/last_layer.loom",
+    "program/layer.loom",
+    "program/mtp.loom",
+    "program/ple_epoch.loom",
+    "program/ple_residual.loom",
+    "program/propose.loom",
+    "program/qsa_attention.loom",
+    "program/qsa_residual.loom",
+    "program/speculation.loom",
+    "program/verify.loom",
+    "program/ple_control.loom",
+    "program/shared/program/text/qwen3_8/encode.loom",
+    "program/shared/program/text/qwen3_8/epoch.loom",
+    {
+     "data": [
+      "program/shared/program/text/publication.h"
+     ],
+     "format": "cxx",
+     "options": [
+      "cxx:'I=../../..'"
+     ],
+     "path": "program/shared/program/text/qwen3_8/publish.cxx"
+    },
+    "program/ple_cache_layout.loom",
+    "program/shared/motif/sequence/qwen3_8/packet.loom",
+    "program/shared/motif/sequence/qwen3_8/feedback.loom",
+    "program/shared/program/text/qwen3_8/epoch_target.loom",
+    "program/shared/program/text/qwen3_8/speculation.loom",
+    "program/shared/program/text/qwen3_8/storage.loom",
+    "program/shared/program/text/qwen3_8/chat_history.loom",
+    "program/shared/program/text/qwen3_8/chat_media.loom",
+    "program/shared/program/text/qwen3_8/vision_geometry.loom",
+    "program/config.loom",
+    "program/shared/kernel/sequence/qwen3_8/accept.loom",
+    "program/shared/kernel/sequence/qwen3_8/mtp_proposal.loom",
+    "program/dispatch/embedding.loom",
+    "program/dispatch/experts.loom",
+    "program/dispatch/gdn.loom",
+    "program/dispatch/gdn_fusion.loom",
+    "program/dispatch/hyperconnection.loom",
+    "program/dispatch/ple_consumer.loom",
+    "program/dispatch/ple_hash.loom",
+    "program/dispatch/ple_lookup.loom",
+    "program/dispatch/projection.loom",
+    "program/dispatch/qsa_split_attention.loom",
+    "program/dispatch/routing.loom",
+    "program/dispatch/weights_prepare.loom",
+    "program/dispatch/capture.loom",
+    "program/kernel/draft_vocab.loom",
+    "program/kernel/embedding.loom",
+    "program/kernel/expert_block.loom",
+    "program/kernel/expert_buckets.loom",
+    "program/kernel/expert_down.loom",
+    "program/kernel/expert_matrix.loom",
+    "program/kernel/experts.loom",
+    "program/kernel/f32_projection.loom",
+    "program/kernel/gdn.loom",
+    "program/kernel/gdn_decode.loom",
+    "program/kernel/gdn_fusion.loom",
+    "program/kernel/gdn_window.loom",
+    "program/kernel/hyperconnection.loom",
+    "program/kernel/hyperconnection_matrix.loom",
+    "program/kernel/last_layer.loom",
+    "program/kernel/lookup.loom",
+    "program/kernel/lookup_cohort.loom",
+    "program/kernel/mtp.loom",
+    "program/kernel/mtp_matrix.loom",
+    "program/kernel/mtp_state.loom",
+    "program/kernel/pages.loom",
+    "program/kernel/ple_consumer.loom",
+    "program/kernel/ple_hash.loom",
+    "program/kernel/ple_lookup.loom",
+    "program/kernel/projection.loom",
+    "program/kernel/projection_qkv.loom",
+    "program/kernel/q8.loom",
+    "program/kernel/q8_matrix.loom",
+    "program/kernel/q8_projection.loom",
+    "program/kernel/qsa_attention.loom",
+    "program/kernel/qsa_cohorts.loom",
+    "program/kernel/qsa_indexer.loom",
+    "program/kernel/qsa_matrix.loom",
+    "program/kernel/qsa_rotary.loom",
+    "program/kernel/qsa_score_tiled.loom",
+    "program/kernel/qsa_selection.loom",
+    "program/kernel/qsa_split_attention.loom",
+    "program/kernel/quantized.loom",
+    "program/kernel/routing.loom",
+    "program/kernel/routing_matrix.loom",
+    "program/kernel/speculation.loom",
+    "program/kernel/weights_prepare.loom",
+    "program/kernel/work.loom",
+    "program/kernel/ple_cache.loom",
+    "program/kernel/ple_cache_lookup.loom",
+    "program/shared/motif/format/ggml/iq4_nl.loom",
+    "program/shared/motif/format/ggml/q4_k.loom",
+    "program/shared/motif/format/ggml/q5_1.loom",
+    "program/shared/motif/format/ggml/q5_k.loom",
+    "program/shared/motif/format/ggml/q8_0.loom",
+    "program/shared/motif/sequence/qwen3_8/continuation.loom",
+    "program/shared/motif/sequence/qwen3_8/input.loom",
+    "program/shared/motif/sequence/qwen3_8/span.loom",
+    "program/shared/motif/tensor/random.loom",
+    "program/shared/motif/tensor/sampling.loom",
+    "program/shared/program/text/qwen3_8/media.loom",
+    "program/shared/motif/linear/ggml/q8_0_bf16_matrix.loom",
+    "program/shared/motif/sequence/qwen3_8/draft_vocabulary.loom",
+    "program/shared/motif/tensor/gated_delta.loom",
+    "program/shared/motif/tensor/matrix_publication.loom",
+    "program/shared/motif/cache/cohort.loom"
+   ]
+  },
+  "vision-source": {
+   "directory": "program",
+   "origin": "./",
+   "inputs": [
+    {
+     "data": [
+      "program/weights.loom"
+     ],
+     "path": "program/ple_prepare.loom"
+    },
+    {
+     "data": [
+      "program/weights.loom"
+     ],
+     "path": "program/prepare.loom"
+    },
+    "program/shared/program/text/qwen3_8/chat.loom",
+    "program/identity.loom",
+    {
+     "data": [
+      "program/weights.loom"
+     ],
+     "path": "program/vision_prepare.loom"
+    },
+    "program/vision_control.loom"
+   ],
+   "libraries": [
+    "program/attention.loom",
+    "program/epoch.loom",
+    "program/ffn.loom",
+    "program/head.loom",
+    "program/last_layer.loom",
+    "program/layer.loom",
+    "program/mtp.loom",
+    "program/ple_epoch.loom",
+    "program/ple_residual.loom",
+    "program/propose.loom",
+    "program/qsa_attention.loom",
+    "program/qsa_residual.loom",
+    "program/speculation.loom",
+    "program/verify.loom",
+    "program/ple_control.loom",
+    "program/shared/program/text/qwen3_8/encode.loom",
+    "program/shared/program/text/qwen3_8/epoch.loom",
+    {
+     "data": [
+      "program/shared/program/text/publication.h"
+     ],
+     "format": "cxx",
+     "options": [
+      "cxx:'I=../../..'"
+     ],
+     "path": "program/shared/program/text/qwen3_8/publish.cxx"
+    },
+    "program/vision_projector.loom",
+    "program/shared/program/text/qwen3_8/vision_pixels.loom",
+    "program/shared/program/text/qwen3_8/vision_stages.loom",
+    "program/ple_cache_layout.loom",
+    "program/shared/motif/sequence/qwen3_8/packet.loom",
+    "program/shared/motif/sequence/qwen3_8/feedback.loom",
+    "program/shared/program/text/qwen3_8/epoch_target.loom",
+    "program/shared/program/text/qwen3_8/speculation.loom",
+    "program/shared/program/text/qwen3_8/storage.loom",
+    "program/shared/program/text/qwen3_8/chat_history.loom",
+    "program/shared/program/text/qwen3_8/chat_media.loom",
+    "program/shared/program/text/qwen3_8/vision_geometry.loom",
+    "program/shared/program/text/qwen3_8/vision_prepare.loom",
+    "program/shared/program/text/qwen3_8/vision_control.loom",
+    "program/shared/motif/vision/qwen3_8/workspace.loom",
+    "program/config.loom",
+    "program/shared/kernel/sequence/qwen3_8/accept.loom",
+    "program/shared/kernel/sequence/qwen3_8/mtp_proposal.loom",
+    "program/dispatch/embedding.loom",
+    "program/dispatch/experts.loom",
+    "program/dispatch/gdn.loom",
+    "program/dispatch/gdn_fusion.loom",
+    "program/dispatch/hyperconnection.loom",
+    "program/dispatch/ple_consumer.loom",
+    "program/dispatch/ple_hash.loom",
+    "program/dispatch/ple_lookup.loom",
+    "program/dispatch/projection.loom",
+    "program/dispatch/qsa_split_attention.loom",
+    "program/dispatch/routing.loom",
+    "program/dispatch/weights_prepare.loom",
+    "program/dispatch/capture.loom",
+    "program/kernel/draft_vocab.loom",
+    "program/kernel/embedding.loom",
+    "program/kernel/expert_block.loom",
+    "program/kernel/expert_buckets.loom",
+    "program/kernel/expert_down.loom",
+    "program/kernel/expert_matrix.loom",
+    "program/kernel/experts.loom",
+    "program/kernel/f32_projection.loom",
+    "program/kernel/gdn.loom",
+    "program/kernel/gdn_decode.loom",
+    "program/kernel/gdn_fusion.loom",
+    "program/kernel/gdn_window.loom",
+    "program/kernel/hyperconnection.loom",
+    "program/kernel/hyperconnection_matrix.loom",
+    "program/kernel/last_layer.loom",
+    "program/kernel/lookup.loom",
+    "program/kernel/lookup_cohort.loom",
+    "program/kernel/mtp.loom",
+    "program/kernel/mtp_matrix.loom",
+    "program/kernel/mtp_state.loom",
+    "program/kernel/pages.loom",
+    "program/kernel/ple_consumer.loom",
+    "program/kernel/ple_hash.loom",
+    "program/kernel/ple_lookup.loom",
+    "program/kernel/projection.loom",
+    "program/kernel/projection_qkv.loom",
+    "program/kernel/q8.loom",
+    "program/kernel/q8_matrix.loom",
+    "program/kernel/q8_projection.loom",
+    "program/kernel/qsa_attention.loom",
+    "program/kernel/qsa_cohorts.loom",
+    "program/kernel/qsa_indexer.loom",
+    "program/kernel/qsa_matrix.loom",
+    "program/kernel/qsa_rotary.loom",
+    "program/kernel/qsa_score_tiled.loom",
+    "program/kernel/qsa_selection.loom",
+    "program/kernel/qsa_split_attention.loom",
+    "program/kernel/quantized.loom",
+    "program/kernel/routing.loom",
+    "program/kernel/routing_matrix.loom",
+    "program/kernel/speculation.loom",
+    "program/kernel/weights_prepare.loom",
+    "program/kernel/work.loom",
+    "program/kernel/ple_cache.loom",
+    "program/kernel/ple_cache_lookup.loom",
+    "program/shared/motif/format/ggml/iq4_nl.loom",
+    "program/shared/motif/format/ggml/q4_k.loom",
+    "program/shared/motif/format/ggml/q5_1.loom",
+    "program/shared/motif/format/ggml/q5_k.loom",
+    "program/shared/motif/format/ggml/q8_0.loom",
+    "program/shared/motif/sequence/qwen3_8/continuation.loom",
+    "program/shared/motif/sequence/qwen3_8/input.loom",
+    "program/shared/motif/sequence/qwen3_8/span.loom",
+    "program/shared/motif/tensor/random.loom",
+    "program/shared/motif/tensor/sampling.loom",
+    "program/shared/program/text/qwen3_8/media.loom",
+    "program/shared/motif/linear/ggml/q8_0_bf16_matrix.loom",
+    "program/shared/motif/sequence/qwen3_8/draft_vocabulary.loom",
+    "program/shared/motif/tensor/gated_delta.loom",
+    "program/shared/motif/tensor/matrix_publication.loom",
+    "program/shared/motif/cache/cohort.loom",
+    "program/dispatch/vision.loom",
+    "program/shared/motif/vision/qwen3_8/attention.loom",
+    "program/shared/motif/vision/qwen3_8/ffn.loom",
+    "program/shared/motif/vision/qwen3_8/key_value.loom",
+    "program/shared/motif/vision/qwen3_8/merger.loom",
+    "program/shared/motif/vision/qwen3_8/normalization.loom",
+    "program/shared/motif/vision/qwen3_8/patch.loom",
+    "program/shared/motif/vision/qwen3_8/resize.loom",
+    "program/shared/motif/vision/qwen3_8/panels.loom",
+    "program/shared/motif/vision/qwen3_8/precision.loom"
+   ]
+  }
+ },
+ "services": {
+  "chat": {
+   "kind": "text",
+   "version": 2,
+   "options": [
+    "sampling"
+   ],
+   "interface": {
+    "input": [
+     "text messages",
+     "tool definitions",
+     "tool results"
+    ],
+    "output": [
+     "content",
+     "reasoning_content",
+     "tool calls"
+    ],
+    "architecture": {
+     "layers": 48,
+     "recurrent_layers": 36,
+     "sparse_attention_layers": 12,
+     "experts": 512,
+     "selected_experts": 10,
+     "shared_experts": 1
+    },
+    "parameter_shards": {
+     "scope": "model",
+     "order": "Metadata shard first, followed by three tensor payload shards."
+    },
+    "drafting": "The target verifies up to fifteen history candidates or up to seven recursive Q8_0 neural predictions. Confidence and the live cohort bound neural work."
+   },
+   "constraints": {
+    "targets": [
+     "AMDGPU RDNA"
+    ],
+    "draft_depth": {
+     "minimum": 0,
+     "maximum": 15
+    },
+    "mtp": "Positive draft depths require parameters.draft. Depth zero selects target-only execution.",
+    "continuation_epochs": [
+     1,
+     2
+    ],
+    "context_capacity": {
+     "multiple_of": 64
+    },
+    "prefill_capacity": {
+     "maximum": 32768
+    },
+    "state_storage": {
+     "kv_bytes_per_pooled_token": 25344,
+     "recurrent_endpoint_bytes": 115652096,
+     "mtp_carry_bytes_per_retained_owner": 44032,
+     "mtp_cache_bytes_per_pooled_token": 2116,
+     "mtp_tail_bytes_per_execution_row": 1024
+    },
+    "vision": "No image component is declared for this text composition."
+   }
+  },
+  "vision-chat": {
+   "kind": "text",
+   "version": 2,
+   "options": [
+    "sampling"
+   ],
+   "interface": {
+    "input": [
+     "text messages",
+     "tool definitions",
+     "tool results"
+    ],
+    "output": [
+     "content",
+     "reasoning_content",
+     "tool calls"
+    ],
+    "architecture": {
+     "layers": 48,
+     "recurrent_layers": 36,
+     "sparse_attention_layers": 12,
+     "experts": 512,
+     "selected_experts": 10,
+     "shared_experts": 1
+    },
+    "parameter_shards": {
+     "scope": "model",
+     "order": "Metadata shard first, followed by three tensor payload shards."
+    },
+    "drafting": "The target verifies up to fifteen history candidates or up to seven recursive Q8_0 neural predictions. Confidence and the live cohort bound neural work."
+   },
+   "constraints": {
+    "targets": [
+     "AMDGPU RDNA"
+    ],
+    "draft_depth": {
+     "minimum": 0,
+     "maximum": 15
+    },
+    "mtp": "Positive draft depths require parameters.draft. Depth zero selects target-only execution.",
+    "continuation_epochs": [
+     1,
+     2
+    ],
+    "context_capacity": {
+     "multiple_of": 64
+    },
+    "prefill_capacity": {
+     "maximum": 32768
+    },
+    "state_storage": {
+     "kv_bytes_per_pooled_token": 25344,
+     "recurrent_endpoint_bytes": 115652096,
+     "mtp_carry_bytes_per_retained_owner": 44032,
+     "mtp_cache_bytes_per_pooled_token": 2116,
+     "mtp_tail_bytes_per_execution_row": 1024
+    }
+   },
+   "components": {
+    "image": {
+     "version": 1,
+     "interface": {
+      "input": "RGB or RGBA images interleaved with text",
+      "output": "Language-model feature rows",
+      "activation": "On demand; feature lifetime is independent of projector weight residency."
+     },
+     "constraints": {
+      "targets": [
+       "AMDGPU RDNA"
+      ],
+      "images_per_conversation": 4,
+      "maximum_width": 4096,
+      "maximum_height": 4096,
+      "maximum_compressed_bytes": 67108864,
+      "maximum_aspect_ratio": 200,
+      "processing_alignment": 32,
+      "max_image_tokens": {
+       "minimum": 128,
+       "maximum": 16384,
+       "default": 1024
+      },
+      "context": "Image tokens and text must fit the text-service context capacity."
+     }
+    }
+   }
+  }
+ },
+ "variants": {
+  "ud-q4-k-xl": {
+   "description": "Four ordered UD-Q4_K_XL text shards.",
+   "services": {
+    "chat": {
+     "programs": [
+      "source"
+     ],
+     "parameters": {
+      "model": {
+       "files": [
+        {
+         "path": "parameter/model-00001.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+         "format": "gguf"
+        },
+        {
+         "path": "parameter/model-00002.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf",
+         "format": "gguf"
+        },
+        {
+         "path": "parameter/model-00003.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf",
+         "format": "gguf"
+        },
+        {
+         "path": "parameter/model-00004.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf",
+         "format": "gguf"
+        }
+       ]
+      }
+     },
+     "tokenizers": {
+      "text": {
+       "path": "tokenizer.json",
+       "origin": "@checkpoint/tokenizer.json",
+       "format": "huggingface-json"
+      }
+     }
+    }
+   }
+  },
+  "ud-q4-k-xl-mtp": {
+   "description": "Four ordered UD-Q4_K_XL text shards plus the Q8_0 MTP checkpoint.",
+   "services": {
+    "chat": {
+     "programs": [
+      "source"
+     ],
+     "parameters": {
+      "model": {
+       "files": [
+        {
+         "path": "parameter/model-00001.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+         "format": "gguf"
+        },
+        {
+         "path": "parameter/model-00002.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf",
+         "format": "gguf"
+        },
+        {
+         "path": "parameter/model-00003.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf",
+         "format": "gguf"
+        },
+        {
+         "path": "parameter/model-00004.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf",
+         "format": "gguf"
+        }
+       ]
+      },
+      "draft": {
+       "files": [
+        {
+         "path": "parameter/mtp.gguf",
+         "origin": "@quantized/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
+         "format": "gguf"
+        }
+       ]
+      }
+     },
+     "tokenizers": {
+      "text": {
+       "path": "tokenizer.json",
+       "origin": "@checkpoint/tokenizer.json",
+       "format": "huggingface-json"
+      }
+     }
+    }
+   }
+  },
+  "ud-q4-k-xl-vision": {
+   "description": "Four ordered UD-Q4_K_XL text shards. Includes the matching original BF16 image projector.",
+   "services": {
+    "vision-chat": {
+     "programs": [
+      "vision-source"
+     ],
+     "parameters": {
+      "model": {
+       "files": [
+        {
+         "path": "parameter/model-00001.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+         "format": "gguf"
+        },
+        {
+         "path": "parameter/model-00002.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf",
+         "format": "gguf"
+        },
+        {
+         "path": "parameter/model-00003.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf",
+         "format": "gguf"
+        },
+        {
+         "path": "parameter/model-00004.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf",
+         "format": "gguf"
+        }
+       ]
+      },
+      "vision": {
+       "files": [
+        {
+         "path": "parameter/mmproj.gguf",
+         "origin": "@quantized/mmproj-BF16.gguf",
+         "format": "gguf"
+        }
+       ]
+      }
+     },
+     "tokenizers": {
+      "text": {
+       "path": "tokenizer.json",
+       "origin": "@checkpoint/tokenizer.json",
+       "format": "huggingface-json"
+      }
+     },
+     "config": {
+      "flash_next.image_inputs": true
+     }
+    }
+   }
+  },
+  "ud-q4-k-xl-vision-mtp": {
+   "description": "Four ordered UD-Q4_K_XL text shards plus the Q8_0 MTP checkpoint. Includes the matching original BF16 image projector.",
+   "services": {
+    "vision-chat": {
+     "programs": [
+      "vision-source"
+     ],
+     "parameters": {
+      "model": {
+       "files": [
+        {
+         "path": "parameter/model-00001.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+         "format": "gguf"
+        },
+        {
+         "path": "parameter/model-00002.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00002-of-00004.gguf",
+         "format": "gguf"
+        },
+        {
+         "path": "parameter/model-00003.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00003-of-00004.gguf",
+         "format": "gguf"
+        },
+        {
+         "path": "parameter/model-00004.gguf",
+         "origin": "@quantized/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf",
+         "format": "gguf"
+        }
+       ]
+      },
+      "draft": {
+       "files": [
+        {
+         "path": "parameter/mtp.gguf",
+         "origin": "@quantized/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
+         "format": "gguf"
+        }
+       ]
+      },
+      "vision": {
+       "files": [
+        {
+         "path": "parameter/mmproj.gguf",
+         "origin": "@quantized/mmproj-BF16.gguf",
+         "format": "gguf"
+        }
+       ]
+      }
+     },
+     "tokenizers": {
+      "text": {
+       "path": "tokenizer.json",
+       "origin": "@checkpoint/tokenizer.json",
+       "format": "huggingface-json"
+      }
+     },
+     "config": {
+      "flash_next.image_inputs": true
+     }
+    }
+   }
+  }
+ },
+ "presets": {
+  "chat": {
+   "service": "chat",
+   "variant": "ud-q4-k-xl",
+   "programs": "source",
+   "options": {
+    "sampling": {
+     "temperature": 0,
+     "top_p": 1,
+     "top_k": 0
+    }
+   },
+   "execution": {
+    "rows": 4,
+    "context_capacity": 16384,
+    "prefill_capacity": 16384,
+    "draft_depth": 0,
+    "continuation_epochs": 1,
+    "checkpoint_capacity": 4,
+    "max_tokens": 256
+   },
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "What is 2+2?"
+     }
+    ],
+    "enable_thinking": false,
+    "temperature": 0,
+    "max_tokens": 64
+   },
+   "memory": {
+    "weights_bytes": 82678120448,
+    "workload": "Resident target parameters with PLE streaming, rounded up to 77 GiB. The 26.82 GiB packed PLE table stays in its checkpoint file and is read into a bounded row cache. KV pools, recurrent endpoints, the PLE row cache and request list, command workspace, allocator backing, tokenizer, compiler, and driver overhead are additional; peak transients are unknown."
+   }
+  },
+  "mtp": {
+   "service": "chat",
+   "variant": "ud-q4-k-xl-mtp",
+   "programs": "source",
+   "options": {
+    "sampling": {
+     "temperature": 0,
+     "top_p": 1,
+     "top_k": 0
+    }
+   },
+   "execution": {
+    "rows": 4,
+    "context_capacity": 16384,
+    "prefill_capacity": 16384,
+    "draft_depth": 7,
+    "continuation_epochs": 1,
+    "checkpoint_capacity": 4,
+    "max_tokens": 256
+   },
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "What is 2+2?"
+     }
+    ],
+    "enable_thinking": false,
+    "temperature": 0,
+    "max_tokens": 64
+   },
+   "memory": {
+    "weights_bytes": 85899345920,
+    "workload": "Resident target and MTP parameters with PLE streaming, rounded up to 80 GiB. The 26.82 GiB packed PLE table stays in its checkpoint file and is read into a bounded row cache. KV pools, recurrent endpoints, the PLE row cache and request list, command workspace, allocator backing, tokenizer, compiler, and driver overhead are additional; peak transients are unknown."
+   }
+  },
+  "mtp-continuation": {
+   "service": "chat",
+   "variant": "ud-q4-k-xl-mtp",
+   "programs": "source",
+   "options": {
+    "sampling": {
+     "temperature": 0,
+     "top_p": 1,
+     "top_k": 0
+    }
+   },
+   "execution": {
+    "rows": 4,
+    "context_capacity": 16384,
+    "prefill_capacity": 16384,
+    "draft_depth": 15,
+    "continuation_epochs": 2,
+    "checkpoint_capacity": 4,
+    "max_tokens": 256
+   },
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "What is 2+2?"
+     }
+    ],
+    "enable_thinking": false,
+    "temperature": 0,
+    "max_tokens": 64
+   },
+   "memory": {
+    "weights_bytes": 85899345920,
+    "workload": "Resident target and MTP parameters with PLE streaming, rounded up to 80 GiB. The 26.82 GiB packed PLE table stays in its checkpoint file and is read into a bounded row cache. KV pools, recurrent endpoints, the PLE row cache and request list, command workspace, allocator backing, tokenizer, compiler, and driver overhead are additional; peak transients are unknown."
+   }
+  },
+  "long-context": {
+   "service": "chat",
+   "variant": "ud-q4-k-xl",
+   "programs": "source",
+   "options": {
+    "sampling": {
+     "temperature": 0,
+     "top_p": 1,
+     "top_k": 0
+    }
+   },
+   "execution": {
+    "rows": 8,
+    "context_capacity": 262144,
+    "prefill_capacity": 16384,
+    "draft_depth": 0,
+    "continuation_epochs": 1,
+    "checkpoint_capacity": 8,
+    "max_tokens": 256
+   },
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "What is 2+2?"
+     }
+    ],
+    "enable_thinking": false,
+    "temperature": 0,
+    "max_tokens": 64
+   },
+   "memory": {
+    "weights_bytes": 82678120448,
+    "workload": "Resident target parameters with PLE streaming, rounded up to 77 GiB. The 26.82 GiB packed PLE table stays in its checkpoint file and is read into a bounded row cache. KV pools, recurrent endpoints, the PLE row cache and request list, command workspace, allocator backing, tokenizer, compiler, and driver overhead are additional; peak transients are unknown."
+   }
+  },
+  "long-context-mtp": {
+   "service": "chat",
+   "variant": "ud-q4-k-xl-mtp",
+   "programs": "source",
+   "options": {
+    "sampling": {
+     "temperature": 0,
+     "top_p": 1,
+     "top_k": 0
+    }
+   },
+   "execution": {
+    "rows": 8,
+    "context_capacity": 262144,
+    "prefill_capacity": 16384,
+    "draft_depth": 7,
+    "continuation_epochs": 1,
+    "checkpoint_capacity": 8,
+    "max_tokens": 256
+   },
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "What is 2+2?"
+     }
+    ],
+    "enable_thinking": false,
+    "temperature": 0,
+    "max_tokens": 64
+   },
+   "memory": {
+    "weights_bytes": 85899345920,
+    "workload": "Resident target and MTP parameters with PLE streaming, rounded up to 80 GiB. The 26.82 GiB packed PLE table stays in its checkpoint file and is read into a bounded row cache. KV pools, recurrent endpoints, the PLE row cache and request list, command workspace, allocator backing, tokenizer, compiler, and driver overhead are additional; peak transients are unknown."
+   }
+  },
+  "vision": {
+   "service": "vision-chat",
+   "variant": "ud-q4-k-xl-vision",
+   "programs": "vision-source",
+   "options": {
+    "sampling": {
+     "temperature": 0,
+     "top_p": 1,
+     "top_k": 0
+    }
+   },
+   "execution": {
+    "rows": 4,
+    "context_capacity": 16384,
+    "prefill_capacity": 16384,
+    "draft_depth": 0,
+    "continuation_epochs": 1,
+    "checkpoint_capacity": 4,
+    "max_tokens": 256
+   },
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "What is 2+2?"
+     }
+    ],
+    "enable_thinking": false,
+    "temperature": 0,
+    "max_tokens": 64
+   },
+   "memory": {
+    "weights_bytes": 83751862272,
+    "workload": "Resident target parameters with PLE streaming, rounded up to 78 GiB. The 26.82 GiB packed PLE table stays in its checkpoint file and is read into a bounded row cache. KV pools, recurrent endpoints, the PLE row cache and request list, command workspace, allocator backing, tokenizer, compiler, and driver overhead are additional; peak transients are unknown. The on-demand BF16 image projector adds less than 1 GiB of parameters, included in this rounded estimate; image uploads, encoder workspace, and retained features are additional."
+   }
+  },
+  "vision-mtp": {
+   "service": "vision-chat",
+   "variant": "ud-q4-k-xl-vision-mtp",
+   "programs": "vision-source",
+   "options": {
+    "sampling": {
+     "temperature": 0,
+     "top_p": 1,
+     "top_k": 0
+    }
+   },
+   "execution": {
+    "rows": 4,
+    "context_capacity": 16384,
+    "prefill_capacity": 16384,
+    "draft_depth": 3,
+    "continuation_epochs": 1,
+    "checkpoint_capacity": 4,
+    "max_tokens": 256
+   },
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "What is 2+2?"
+     }
+    ],
+    "enable_thinking": false,
+    "temperature": 0,
+    "max_tokens": 64
+   },
+   "memory": {
+    "weights_bytes": 86973087744,
+    "workload": "Resident target and MTP parameters with PLE streaming, rounded up to 81 GiB. The 26.82 GiB packed PLE table stays in its checkpoint file and is read into a bounded row cache. KV pools, recurrent endpoints, the PLE row cache and request list, command workspace, allocator backing, tokenizer, compiler, and driver overhead are additional; peak transients are unknown. The on-demand BF16 image projector adds less than 1 GiB of parameters, included in this rounded estimate; image uploads, encoder workspace, and retained features are additional."
+   }
+  }
+ }
+}

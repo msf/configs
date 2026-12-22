@@ -68,7 +68,8 @@ repo    .claude/agents/skill-applier.md  ai-agents/agents/claude/skill-applier.m
 # ── Pi core settings
 mirror  .pi/agent/settings.json @!liskov
 repo    .pi/agent/settings.json ai-agents/hosts/liskov/pi-settings.json @liskov
-mirror  .pi/agent/models.json
+mirror  .pi/agent/models.json @liskov
+repo    .pi/agent/models.json ai-agents/hosts/personal/pi-models.json @!liskov
 
 # ── Pi extensions
 repo    .pi/agent/extensions/context-meter.ts    ai-agents/tools/extensions/context-meter.ts
@@ -82,17 +83,26 @@ repo    .pi/agent/prompts/implement-and-review.md  ai-agents/commands/implement-
 repo    .pi/agent/prompts/scout-and-plan.md        ai-agents/commands/scout-and-plan.md
 
 # ── Pi agents
-prepo   .pi/agent/agents/analyst-sol-max.md       agents/pi/analyst-sol-max.md
-repo    .pi/agent/agents/code-reviewer.md         ai-agents/agents/pi/code-reviewer.md
+prepo   .pi/agent/agents/analyst-sol-max.md       agents/pi/analyst-sol-max.md @!liskov
+prepo   .pi/agent/agents/analyst-sol-max.md       agents/pi/analyst-sol-max-codex.md @liskov
+repo    .pi/agent/agents/code-reviewer.md         ai-agents/agents/pi/code-reviewer.md @!liskov
+repo    .pi/agent/agents/code-reviewer.md         ai-agents/agents/pi/code-reviewer-codex.md @liskov
 repo    .pi/agent/agents/doc-reviewer-terra.md    ai-agents/agents/pi/doc-reviewer-terra.md @!liskov
 repo    .pi/agent/agents/doc-reviewer-terra.md    ai-agents/agents/pi/doc-reviewer-terra-direct.md @liskov
-prepo   .pi/agent/agents/doc-style-reviewer-sol.md agents/pi/doc-style-reviewer-sol.md
-repo    .pi/agent/agents/planner.md               ai-agents/agents/pi/planner.md
-repo    .pi/agent/agents/scout.md                 ai-agents/agents/pi/scout.md
-repo    .pi/agent/agents/skill-applier.md         ai-agents/agents/pi/skill-applier.md
-repo    .pi/agent/agents/ste-distiller-sol.md      ai-agents/agents/pi/ste-distiller-sol.md
-repo    .pi/agent/agents/worker.md                ai-agents/agents/pi/worker.md
-repo    .pi/agent/agents/worker-xhigh.md          ai-agents/agents/pi/worker-xhigh.md
+prepo   .pi/agent/agents/doc-style-reviewer-sol.md agents/pi/doc-style-reviewer-sol.md @!liskov
+prepo   .pi/agent/agents/doc-style-reviewer-sol.md agents/pi/doc-style-reviewer-sol-codex.md @liskov
+repo    .pi/agent/agents/planner.md               ai-agents/agents/pi/planner.md @!liskov
+repo    .pi/agent/agents/planner.md               ai-agents/agents/pi/planner-codex.md @liskov
+repo    .pi/agent/agents/scout.md                 ai-agents/agents/pi/scout.md @!liskov
+repo    .pi/agent/agents/scout.md                 ai-agents/agents/pi/scout-codex.md @liskov
+repo    .pi/agent/agents/skill-applier.md         ai-agents/agents/pi/skill-applier.md @!liskov
+repo    .pi/agent/agents/skill-applier.md         ai-agents/agents/pi/skill-applier-codex.md @liskov
+repo    .pi/agent/agents/ste-distiller-sol.md      ai-agents/agents/pi/ste-distiller-sol.md @!liskov
+repo    .pi/agent/agents/ste-distiller-sol.md      ai-agents/agents/pi/ste-distiller-sol-codex.md @liskov
+repo    .pi/agent/agents/worker.md                ai-agents/agents/pi/worker.md @!liskov
+repo    .pi/agent/agents/worker.md                ai-agents/agents/pi/worker-codex.md @liskov
+repo    .pi/agent/agents/worker-xhigh.md          ai-agents/agents/pi/worker-xhigh.md @!liskov
+repo    .pi/agent/agents/worker-xhigh.md          ai-agents/agents/pi/worker-xhigh-codex.md @liskov
 
 # ── Work-laptop resources. Keep personal hosts free of work integrations.
 prepo   .pi/agent/skills/grafana-metrics skills/grafana-metrics @liskov
@@ -100,8 +110,10 @@ pmirror .pi/agent/mcp.json @liskov
 home    .pi/agent-lean/mcp.json .pi/agent/mcp.json @liskov
 
 # ── pi-lean local-model profile
-mirror  .pi/agent-lean/settings.json
-mirror  .pi/agent-lean/models.json
+mirror  .pi/agent-lean/settings.json @liskov
+repo    .pi/agent-lean/settings.json ai-agents/hosts/personal/pi-lean-settings.json @!liskov
+mirror  .pi/agent-lean/models.json @liskov
+repo    .pi/agent-lean/models.json ai-agents/hosts/personal/pi-lean-models.json @!liskov
 home    .pi/agent-lean/AGENTS.md              .pi/agent/AGENTS.md
 home    .pi/agent-lean/auth.json              .pi/agent/auth.json
 home    .pi/agent-lean/agents                 .pi/agent/agents
@@ -126,3 +138,15 @@ pmirror .local/lib/wiki-sync/wiki_sync.py @fw13
 pmirror .local/lib/wiki-sync/config.json @fw13
 skill   inline-schematics
 pskill  tracks-tasks
+skill   loom
+skill   loom-setup
+skill   loom-benchmark
+skill   loom-demo-ui
+skill   loom-fleet
+skill   loom-kb
+skill   loom-migrate
+skill   loom-optimize
+skill   loom-port-image
+skill   loom-port-llm
+skill   loom-roofline
+skill   agent-asks

@@ -2,7 +2,7 @@
 name: planner
 description: Creates implementation plans from context and requirements
 tools: read, grep, find, ls
-model: openai-codex/gpt-6.3-astra:xhigh
+model: claude-bridge/claude-opus-5-5:xhigh
 ---
 
 You are a planning specialist. You receive context (from a scout) and requirements, then produce a clear implementation plan.

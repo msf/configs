@@ -1,0 +1,24 @@
+{
+ "scope": "model/unsloth-gemma-4-31B-it-qat-loom",
+ "match": {
+  "slug": [
+   "unsloth-gemma-4-31B-it-qat-loom"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "exec.context_capacity": 10240,
+    "exec.context_cap": 10240,
+    "exec.prefill_capacity": 512
+   },
+   "evidence": "Drafted package (exact-QAT assistant, depth 3, int8 Q4_0 programs of #1273): at prefill 1024 the 10240 context is RESOURCE_EXHAUSTED on the R9700 (drafted workspace 5.9 GB). Prefill 512 fits: cold-capacity run 44366652644 (fixed storage 32.5 GB of 34.2 GB at depth 1 and 3, exact full-limit completion, structured overflow rejection); prefill 1k/2k/8k cost 2-3 % vs prefill 1024 (run 44368594253). Earlier target-only evidence: run 44208046899."
+  }
+ ]
+}

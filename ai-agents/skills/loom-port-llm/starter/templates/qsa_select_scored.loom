@@ -1,0 +1,433 @@
+// QSA tiled selection from stored scores (gen_qsa.py select_scored, choice qsa.select.split):
+// qsa35_histogram_threshold finds, per token, the TOPB-th largest score (unsigned bits of a non-negative f32) and how many
+// scores equal to it are selected; qsa_select_scored_tiles_rdna4 writes the blocks above it and the earliest ones equal to it,
+// ascending, as qsa_select_tiles does.
+func.def inline @qsa35_histogram_packet(%source: buffer, %origin: offset, %capacity: index, %begin: index, %complete: index) -> (vector<16xi32>) {
+  %zero = index.constant 0 : index
+  %one = index.constant 1 : index
+  %packet_width = index.constant 16 : index
+  %end = index.add %begin, %packet_width : index
+  %causal_full = index.cmp ule, %end, %complete : index
+  %buffer_full = index.cmp ule, %end, %capacity : index
+  %full = scalar.andi %causal_full, %buffer_full : i1
+  %view = buffer.view %source[%origin] : buffer -> view<[%capacity]xi32>
+  %empty = vector.splati 0 : vector<16xi32>
+  %result = scf.if %full -> (vector<16xi32>) {
+    %last = index.sub %capacity, %packet_width : index
+    %start = index.assume %begin [range(%begin, 0, %last)] : index
+    %values = vector.load %view[%start] : view<[%capacity]xi32> -> vector<16xi32>
+    scf.yield %values : vector<16xi32>
+  } else {
+    %result = scf.for %i = [%zero to %packet_width step %one](%packed = %empty : vector<16xi32>) -> (vector<16xi32>) unroll {
+      %position = index.add %begin, %i : index
+      %causal = index.cmp ult, %position, %complete : index
+      %in_buffer = index.cmp ult, %position, %capacity : index
+      %valid = scalar.andi %causal, %in_buffer : i1
+      %next = scf.if %valid -> (vector<16xi32>) {
+        %at = index.assume %position [lt(%position, %capacity)] : index
+        %value = view.load %view[%at] : view<[%capacity]xi32> -> i32
+        %combined = vector.insert %value into %packed[%i] : i32, vector<16xi32>
+        scf.yield %combined : vector<16xi32>
+      } else {
+        scf.yield %packed : vector<16xi32>
+      }
+      scf.yield %next : vector<16xi32>
+    }
+    scf.yield %result : vector<16xi32>
+  }
+  func.return %result : vector<16xi32>
+}
+
+// Each thread owns a descending interval of bins. Exactly one interval, then
+// one bin within it, contains the remaining rank and publishes the next state.
+func.def inline @qsa35_histogram_rank(%histogram: buffer, %state: buffer, %bins: index, %threads: index, %wanted: i32) -> (i32, i32, i32) {
+  %c0_index = index.constant 0 : index
+  %c1_index = index.constant 1 : index
+  %origin = index.constant 0 : offset
+  %c0 = scalar.constant 0 : i32
+  %thread = kernel.workitem.id<x> : index
+  %quotient = index.div %bins, %threads : index
+  %empty_interval = index.cmp eq, %quotient, %c0_index : index
+  %width = scf.select %empty_interval, %c1_index, %quotient : index
+  %begin = index.mul %thread, %width : index
+  %owner = index.cmp ult, %begin, %bins : index
+  %view = buffer.view %histogram[%origin] : buffer -> view<[%bins]xi32>
+  %record = buffer.view %state[%origin] : buffer -> view<4xi32>
+  %first, %count = scf.if %owner -> (index, i32) {
+    %last = index.sub %bins, %c1_index : index
+    %first = index.sub %last, %begin : index
+    %sum = scf.for %item = [%c0_index to %width step %c1_index](%sum = %c0 : i32) -> (i32) unroll {
+      %bin = index.sub %first, %item : index
+      %value = view.load %view[%bin] : view<[%bins]xi32> -> i32
+      %next = scalar.addi %sum, %value : i32
+      scf.yield %next : i32
+    }
+    scf.yield %first, %sum : index, i32
+  } else {
+    scf.yield %c0_index, %c0 : index, i32
+  }
+  %before = kernel.workgroup.scan<addi> %count {direction = forward, mode = exclusive} : i32
+  %end = scalar.addi %before, %count : i32
+  %starts_before = scalar.cmpi ult, %before, %wanted : i32
+  %ends_after = scalar.cmpi uge, %end, %wanted : i32
+  %contains = scalar.andi %starts_before, %ends_after : i1
+  scf.if %contains {
+    %unused = scf.for %item = [%c0_index to %width step %c1_index](%prior = %before : i32) -> (i32) unroll {
+      %bin = index.sub %first, %item : index
+      %value = view.load %view[%bin] : view<[%bins]xi32> -> i32
+      %next = scalar.addi %prior, %value : i32
+      %left = scalar.cmpi ult, %prior, %wanted : i32
+      %right = scalar.cmpi uge, %next, %wanted : i32
+      %winner = scalar.andi %left, %right : i1
+      scf.if %winner {
+        %digit = index.cast %bin : index to i32
+        %remaining = scalar.subi %wanted, %prior : i32
+        view.store %digit, %record[0] : i32, view<4xi32>
+        view.store %remaining, %record[1] : i32, view<4xi32>
+        view.store %value, %record[2] : i32, view<4xi32>
+      }
+      scf.yield %next : i32
+    }
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %digit = view.load %record[0] : view<4xi32> -> i32
+  %remaining = view.load %record[1] : view<4xi32> -> i32
+  %threshold_count = view.load %record[2] : view<4xi32> -> i32
+  func.return %digit, %remaining, %threshold_count : i32, i32, i32
+}
+
+// A zero mask visits every key. Refinement visits only the selected prefix.
+// Clamping is needed by the sampled first window; full-range refinements have
+// no clipped candidates. Histogram reset and publication are workgroup-owned.
+func.def inline @qsa35_histogram_build(%source: buffer, %origin: offset, %capacity: index, %complete: index, %histogram: buffer, %state: buffer, %bins: index, %threads: index, %prefix: i32, %prefix_mask: i32, %shift: i32, %base: i32, %wanted: i32) -> (i32, i32, i32) {
+  %c0_index = index.constant 0 : index
+  %c1_index = index.constant 1 : index
+  %packet_width = index.constant 16 : index
+  %shared_origin = index.constant 0 : offset
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %thread = kernel.workitem.id<x> : index
+  %view = buffer.view %histogram[%shared_origin] : buffer -> view<[%bins]xi32>
+  scf.for %bin = [%thread to %bins step %threads] {
+    view.store %c0, %view[%bin] : i32, view<[%bins]xi32>
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %limit = index.cast %bins : index to i32
+  %last = scalar.subi %limit, %c1 : i32
+  %start = index.mul %thread, %packet_width : index
+  %step = index.mul %threads, %packet_width : index
+  scf.for %begin = [%start to %complete step %step] {
+    %values = func.call @qsa35_histogram_packet(%source, %origin, %capacity, %begin, %complete) : (buffer, offset, index, index, index) -> (vector<16xi32>)
+    scf.for %item = [%c0_index to %packet_width step %c1_index] unroll {
+      %position = index.add %begin, %item : index
+      %valid = index.cmp ult, %position, %complete : index
+      %key = vector.extract %values[%item] : vector<16xi32> -> i32
+      %leading = scalar.andi %key, %prefix_mask : i32
+      %matches = scalar.cmpi eq, %leading, %prefix : i32
+      %visit = scalar.andi %valid, %matches : i1
+      scf.if %visit {
+        %upper = scalar.shrui %key, %shift : i32
+        %above_base = scalar.cmpi ugt, %upper, %base : i32
+        %difference = scalar.subi %upper, %base : i32
+        %nonnegative = scf.select %above_base, %difference, %c0 : i32
+        %digit = scalar.minui %nonnegative, %last : i32
+        %bin_value = index.cast %digit : i32 to index
+        %bin = index.assume %bin_value [ge(%bin_value, 0), lt(%bin_value, %bins)] : index
+        view.atomic.reduce<addi> %c1, %view[%bin] {ordering = relaxed, scope = workgroup} : i32, view<[%bins]xi32>
+      }
+    }
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %digit, %remaining, %count = func.call @qsa35_histogram_rank(%histogram, %state, %bins, %threads, %wanted) : (buffer, buffer, index, index, i32) -> (i32, i32, i32)
+  func.return %digit, %remaining, %count : i32, i32, i32
+}
+
+// Only values are retained: candidate ordering never determines output order.
+func.def inline @qsa35_histogram_candidates(%source: buffer, %origin: offset, %capacity: index, %complete: index, %candidates: buffer, %state: buffer, %threads: index, %prefix: i32, %mask: i32) {
+  %c0_index = index.constant 0 : index
+  %c1_index = index.constant 1 : index
+  %packet_width = index.constant 16 : index
+  %shared_origin = index.constant 0 : offset
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %thread = kernel.workitem.id<x> : index
+  %view = buffer.view %candidates[%shared_origin] : buffer -> view<4096xi32>
+  %record = buffer.view %state[%shared_origin] : buffer -> view<4xi32>
+  %leader = index.cmp eq, %thread, %c0_index : index
+  scf.if %leader {
+    view.store %c0, %record[3] : i32, view<4xi32>
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %start = index.mul %thread, %packet_width : index
+  %step = index.mul %threads, %packet_width : index
+  scf.for %begin = [%start to %complete step %step] {
+    %values = func.call @qsa35_histogram_packet(%source, %origin, %capacity, %begin, %complete) : (buffer, offset, index, index, index) -> (vector<16xi32>)
+    scf.for %item = [%c0_index to %packet_width step %c1_index] unroll {
+      %position = index.add %begin, %item : index
+      %valid = index.cmp ult, %position, %complete : index
+      %key = vector.extract %values[%item] : vector<16xi32> -> i32
+      %leading = scalar.andi %key, %mask : i32
+      %matches = scalar.cmpi eq, %leading, %prefix : i32
+      %visit = scalar.andi %valid, %matches : i1
+      scf.if %visit {
+        %slot_word = view.atomic.rmw<addi> %c1, %record[3] {ordering = relaxed, scope = workgroup} : i32, view<4xi32> -> i32
+        %slot_value = index.cast %slot_word : i32 to index
+        %slot = index.assume %slot_value [range(%slot_value, 0, 4095)] : index
+        view.store %key, %view[%slot] : i32, view<4096xi32>
+      }
+    }
+  }
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  func.return
+}
+
+// Sampling only places the first histogram window; every causal key is counted.
+// Clipped winning bins repeat over the full range. Refinement retains the
+// winning prefix and its remaining rank, using bounded LDS candidates when
+// they fit. A completely selected bin may stop at its prefix's lower bound:
+// every value above that bound and all ties at the bound belong in the output.
+func.def inline @qsa35_histogram_threshold(%source: buffer, %origin: offset, %capacity: index, %complete: index, %threads: index) -> (i32, i32) {
+  %c0_index = index.constant 0 : index
+  %digit_width = index.constant 8 : index
+  %small_bins = index.constant 256 : index
+  %large_bins = index.constant 4096 : index
+  %shared_origin = index.constant 0 : offset
+  %candidate_bytes = index.constant 16384 : offset
+  %histogram_bytes = index.constant 1024 : offset
+  %state_bytes = index.constant 16 : offset
+  %candidates = buffer.alloca<workgroup> align(16) %candidate_bytes : buffer
+  %histogram = buffer.alloca<workgroup> align(16) %histogram_bytes : buffer
+  %state = buffer.alloca<workgroup> align(16) %state_bytes : buffer
+  %view = buffer.view %source[%origin] : buffer -> view<[%capacity]xi32>
+  %thread = kernel.workitem.id<x> : index
+  %c0 = scalar.constant 0 : i32
+  %all = scalar.constant -1 : i32
+  %wanted = scalar.constant @@TOPB@@ : i32
+  %window_half = scalar.constant 2047 : i32
+  %last_bin = scalar.constant 4095 : i32
+  %cache_limit = scalar.constant 4096 : i32
+  %fine = scalar.constant 14 : i32
+  %coarse = scalar.constant 20 : i32
+  %sample_active = index.cmp ult, %thread, %small_bins : index
+  %sample = scf.if %sample_active -> (i32) {
+    %key = view.load %view[%thread] : view<[%capacity]xi32> -> i32
+    scf.yield %key : i32
+  } else {
+    scf.yield %c0 : i32
+  }
+  %maximum = kernel.workgroup.reduce<maxui> %sample : i32
+  %windowed = index.cmp uge, %complete, %large_bins : index
+  %shift = scf.select %windowed, %fine, %coarse : i32
+  %upper = scalar.shrui %maximum, %shift : i32
+  %can_center = scalar.cmpi ugt, %upper, %window_half : i32
+  %centered = scalar.subi %upper, %window_half : i32
+  %base_value = scf.select %can_center, %centered, %c0 : i32
+  %base = scf.select %windowed, %base_value, %c0 : i32
+  %first_digit, %first_rank, %first_count = func.call @qsa35_histogram_build(%source, %origin, %capacity, %complete, %candidates, %state, %large_bins, %threads, %c0, %c0, %shift, %base, %wanted) : (buffer, offset, index, index, buffer, buffer, index, index, i32, i32, i32, i32, i32) -> (i32, i32, i32)
+  %at_upper_edge = scalar.cmpi eq, %first_digit, %last_bin : i32
+  %at_lower_edge = scalar.cmpi eq, %first_digit, %c0 : i32
+  %lower_clips = scalar.cmpi ne, %base, %c0 : i32
+  %clipped_lower = scalar.andi %at_lower_edge, %lower_clips : i1
+  %clipped = scalar.ori %at_upper_edge, %clipped_lower : i1
+  %retry = scalar.andi %windowed, %clipped : i1
+  %prefix, %bits_word, %rank, %count = scf.if %retry -> (i32, i32, i32, i32) {
+    %digit, %remaining, %count = func.call @qsa35_histogram_build(%source, %origin, %capacity, %complete, %candidates, %state, %large_bins, %threads, %c0, %c0, %coarse, %c0, %wanted) : (buffer, offset, index, index, buffer, buffer, index, index, i32, i32, i32, i32, i32) -> (i32, i32, i32)
+    %prefix = scalar.shli %digit, %coarse : i32
+    scf.yield %prefix, %coarse, %remaining, %count : i32, i32, i32, i32
+  } else {
+    %upper = scalar.addi %base, %first_digit : i32
+    %prefix = scalar.shli %upper, %shift : i32
+    scf.yield %prefix, %shift, %first_rank, %first_count : i32, i32, i32, i32
+  }
+  %fits = scalar.cmpi ule, %count, %cache_limit : i32
+  %needs_refinement = scalar.cmpi ne, %rank, %count : i32
+  %compact = scalar.andi %fits, %needs_refinement : i1
+  %prefix_mask = scalar.shli %all, %bits_word : i32
+  scf.if %compact {
+    func.call @qsa35_histogram_candidates(%source, %origin, %capacity, %complete, %candidates, %state, %threads, %prefix, %prefix_mask) : (buffer, offset, index, index, buffer, buffer, index, i32, i32)
+  }
+  %count_value = index.cast %count : i32 to index
+  %candidate_count = index.assume %count_value [range(%count_value, 1, @@NBLK@@)] : index
+  %bits_value = index.cast %bits_word : i32 to index
+  %bits = index.assume %bits_value [range(%bits_value, 14, 20)] : index
+  %unused_bits, %threshold, %remaining, %unused_count = scf.while(%before_bits = %bits : index, %before_prefix = %prefix : i32, %before_rank = %rank : i32, %before_count = %count : i32) -> (index, i32, i32, i32) {
+    %has_bits = index.cmp ugt, %before_bits, %c0_index : index
+    %partial = scalar.cmpi ne, %before_rank, %before_count : i32
+    %more = scalar.andi %has_bits, %partial : i1
+    scf.condition %more, %before_bits, %before_prefix, %before_rank, %before_count : i1, index, i32, i32, i32
+  } do(%old_bits: index, %prefix: i32, %current_rank: i32, %old_count: i32) {
+    %short_digit = index.cmp ult, %old_bits, %digit_width : index
+    %digit_bits = scf.select %short_digit, %old_bits, %digit_width : index
+    %next_bits = index.sub %old_bits, %digit_bits : index
+    %old_shift = index.cast %old_bits : index to i32
+    %next_shift = index.cast %next_bits : index to i32
+    %mask = scalar.shli %all, %old_shift : i32
+    %base = scalar.shrui %prefix, %next_shift : i32
+    %digit, %next_rank, %next_count = scf.if %compact -> (i32, i32, i32) {
+      %bounded_count = index.assume %candidate_count [range(%candidate_count, 1, 4096)] : index
+      %digit, %rank, %count = func.call @qsa35_histogram_build(%candidates, %shared_origin, %large_bins, %bounded_count, %histogram, %state, %small_bins, %threads, %prefix, %mask, %next_shift, %base, %current_rank) : (buffer, offset, index, index, buffer, buffer, index, index, i32, i32, i32, i32, i32) -> (i32, i32, i32)
+      scf.yield %digit, %rank, %count : i32, i32, i32
+    } else {
+      %digit, %rank, %count = func.call @qsa35_histogram_build(%source, %origin, %capacity, %complete, %histogram, %state, %small_bins, %threads, %prefix, %mask, %next_shift, %base, %current_rank) : (buffer, offset, index, index, buffer, buffer, index, index, i32, i32, i32, i32, i32) -> (i32, i32, i32)
+      scf.yield %digit, %rank, %count : i32, i32, i32
+    }
+    %value = scalar.shli %digit, %next_shift : i32
+    %next_prefix = scalar.ori %prefix, %value : i32
+    scf.yield %next_bits, %next_prefix, %next_rank, %next_count : index, i32, i32, i32
+  }
+  func.return %threshold, %remaining : i32, i32
+}
+
+// Only the thread crossing the tie boundary needs to select a partial mask.
+func.def pure inline @qsa35_first_set_bits(%mask: i32, %count: i32) -> (i32) {
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %population = scalar.ctpopi %mask : i32
+  %all_fit = scalar.cmpi uge, %count, %population : i32
+  %result = scf.if %all_fit -> (i32) {
+    scf.yield %mask : i32
+  } else {
+    %unused_mask, %unused_count, %result = scf.while(%pending = %mask : i32, %remaining = %count : i32, %chosen = %c0 : i32) -> (i32, i32, i32) {
+      %more = scalar.cmpi ugt, %remaining, %c0 : i32
+      scf.condition %more, %pending, %remaining, %chosen : i1, i32, i32, i32
+    } do(%pending: i32, %remaining: i32, %chosen: i32) {
+      %bit = scalar.cttzi %pending : i32
+      %flag = scalar.shli %c1, %bit : i32
+      %next_chosen = scalar.ori %chosen, %flag : i32
+      %previous = scalar.subi %pending, %c1 : i32
+      %next_pending = scalar.andi %pending, %previous : i32
+      %next_remaining = scalar.subi %remaining, %c1 : i32
+      scf.yield %next_pending, %next_remaining, %next_chosen : i32, i32, i32
+    }
+    scf.yield %result : i32
+  }
+  func.return %result : i32
+}
+
+kernel.def target(@rdna4) export("qsa_select_scored_tiles_rdna4") @qsa_select_scored_tiles_rdna4(%tile_count: index) {
+  %threads = index.constant 256 : index
+  %one = index.constant 1 : index
+  %tile_width = index.constant 16 : index
+  %rows = index.mul %tile_count, %tile_width : index
+  kernel.launch.config workgroups(%rows, %one, %one) workgroup_size(%threads, %one, %one) : index
+} launch(%tokens_arg: index, %context_arg: index, %counts: buffer, %tiles: buffer, %info: buffer, %scores: buffer, %selected: buffer, %tile_begin: index) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, @@MAX_T@@)] : index
+  %context = index.assume %context_arg [range(%context_arg, 16, @@MAX_CTX@@)] : index
+  %c0_index = index.constant 0 : index
+  %c1_index = index.constant 1 : index
+  %block_width = index.constant @@KP@@ : index
+  %packet_width = index.constant 16 : index
+  %chunk_width = index.constant 32 : index
+  %budget = index.constant @@TOPB@@ : index
+  %origin = index.constant 0 : offset
+  %element_bytes = index.constant 4 : offset
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %threads = index.constant 256 : index
+  %thread = kernel.workitem.id<x> : index
+  %row = kernel.workgroup.id<x> : index
+  %tile_local = index.div %row, %packet_width : index
+  %tile = index.add %tile_begin, %tile_local : index
+  %counts_view = buffer.view %counts[%origin] : buffer -> view<4xi32>
+  %n32 = view.load %counts_view[3] : view<4xi32> -> i32
+  %n32_b = scalar.assume %n32 [range(%n32, 0, @@NTILE@@)] : i32
+  %n_tiles = index.cast %n32_b : i32 to index
+  %live = index.cmp ult, %tile, %n_tiles : index
+  scf.if %live {
+    %tile_slot_i = index.add %tile, %c1_index : index
+    %tile_slot = index.assume %tile_slot_i [lt(%tile_slot_i, %tokens)] : index
+    %tiles_view = buffer.view %tiles[%origin] : buffer -> view<[%tokens]xi32>
+    %first32 = view.load %tiles_view[%tile_slot] : view<[%tokens]xi32> -> i32
+    %first_b = scalar.assume %first32 [range(%first32, 0, @@FIRST_MAX@@)] : i32
+    %first = index.cast %first_b : i32 to index
+    %within = index.rem %row, %packet_width : index
+    %token_i = index.add %first, %within : index
+    %token = index.assume %token_i [lt(%token_i, %tokens)] : index
+    %info_view = buffer.view %info[%origin] : buffer -> view<[%tokens]x4xi32>
+    %position32 = view.load %info_view[%token, 1] : view<[%tokens]x4xi32> -> i32
+    %position_b = scalar.assume %position32 [range(%position32, 0, @@POS_MAX@@)] : i32
+    %position = index.cast %position_b : i32 to index
+    %visible = index.add %position, %c1_index : index
+    %blocks = index.div %context, %block_width : index
+    %complete_i = index.div %visible, %block_width : index
+    %complete = index.assume %complete_i [range(%complete_i, @@TOPB@@, %blocks)] : index
+    %output = buffer.view %selected[%origin] : buffer -> view<[%tokens]x@@TOPB@@xi32>
+    %sparse = index.cmp ugt, %complete, %budget : index
+    scf.if %sparse {
+      %row_elements = index.mul %row, %blocks : index
+      %score_origin = index.scale %row_elements, %element_bytes : index, offset -> offset
+      %threshold, %ties_needed = func.call @qsa35_histogram_threshold(%scores, %score_origin, %blocks, %complete, %threads) : (buffer, offset, index, index, index) -> (i32, i32)
+      %chunk_size = index.mul %threads, %chunk_width : index
+      %thread_begin = index.mul %thread, %chunk_width : index
+      %unused_ties, %unused_selected = scf.for %chunk = [%c0_index to %complete step %chunk_size](%seen_ties = %c0 : i32, %seen_selected = %c0 : i32) -> (i32, i32) {
+        %first = index.add %chunk, %thread_begin : index
+        %second = index.add %first, %packet_width : index
+        %low = func.call @qsa35_histogram_packet(%scores, %score_origin, %blocks, %first, %complete) : (buffer, offset, index, index, index) -> (vector<16xi32>)
+        %high = func.call @qsa35_histogram_packet(%scores, %score_origin, %blocks, %second, %complete) : (buffer, offset, index, index, index) -> (vector<16xi32>)
+        %greater, %equal = scf.for %item = [%c0_index to %chunk_width step %c1_index](%greater = %c0 : i32, %equal = %c0 : i32) -> (i32, i32) unroll {
+          %low_half = index.cmp ult, %item, %packet_width : index
+          %key = scf.if %low_half -> (i32) {
+            %key = vector.extract %low[%item] : vector<16xi32> -> i32
+            scf.yield %key : i32
+          } else {
+            %position = index.sub %item, %packet_width : index
+            %key = vector.extract %high[%position] : vector<16xi32> -> i32
+            scf.yield %key : i32
+          }
+          %position = index.add %first, %item : index
+          %valid = index.cmp ult, %position, %complete : index
+          %above = scalar.cmpi ugt, %key, %threshold : i32
+          %same = scalar.cmpi eq, %key, %threshold : i32
+          %chosen_above = scalar.andi %valid, %above : i1
+          %chosen_equal = scalar.andi %valid, %same : i1
+          %shift = index.cast %item : index to i32
+          %bit = scalar.shli %c1, %shift : i32
+          %above_bit = scf.select %chosen_above, %bit, %c0 : i32
+          %equal_bit = scf.select %chosen_equal, %bit, %c0 : i32
+          %next_greater = scalar.ori %greater, %above_bit : i32
+          %next_equal = scalar.ori %equal, %equal_bit : i32
+          scf.yield %next_greater, %next_equal : i32, i32
+        }
+        %equal_count = scalar.ctpopi %equal : i32
+        %equal_prefix = kernel.workgroup.scan<addi> %equal_count {direction = forward, mode = exclusive} : i32
+        %equal_before = scalar.addi %seen_ties, %equal_prefix : i32
+        %remaining = scalar.subi %ties_needed, %equal_before : i32
+        %nonnegative = scalar.maxsi %remaining, %c0 : i32
+        %allowed = scalar.minui %nonnegative, %equal_count : i32
+        %chosen_ties = func.call pure @qsa35_first_set_bits(%equal, %allowed) : (i32, i32) -> (i32)
+        %chosen = scalar.ori %greater, %chosen_ties : i32
+        %chosen_count = scalar.ctpopi %chosen : i32
+        %chosen_prefix = kernel.workgroup.scan<addi> %chosen_count {direction = forward, mode = exclusive} : i32
+        %slot_begin = scalar.addi %seen_selected, %chosen_prefix : i32
+        %unused_mask, %unused_slot = scf.while(%pending = %chosen : i32, %slot_before = %slot_begin : i32) -> (i32, i32) {
+          %more = scalar.cmpi ne, %pending, %c0 : i32
+          scf.condition %more, %pending, %slot_before : i1, i32, i32
+        } do(%pending: i32, %slot_word: i32) {
+          %bit_word = scalar.cttzi %pending : i32
+          %bit_value = index.cast %bit_word : i32 to index
+          %bit = index.assume %bit_value [range(%bit_value, 0, 31)] : index
+          %position = index.add %first, %bit : index
+          %id = index.cast %position : index to i32
+          %slot_value = index.cast %slot_word : i32 to index
+          %slot = index.assume %slot_value [range(%slot_value, 0, @@TOPB1@@)] : index
+          view.store %id, %output[%token, %slot] : i32, view<[%tokens]x@@TOPB@@xi32>
+          %previous = scalar.subi %pending, %c1 : i32
+          %next_pending = scalar.andi %pending, %previous : i32
+          %next_slot = scalar.addi %slot_word, %c1 : i32
+          scf.yield %next_pending, %next_slot : i32, i32
+        }
+        %chunk_ties = kernel.workgroup.reduce<addi> %equal_count : i32
+        %chunk_selected = kernel.workgroup.reduce<addi> %chosen_count : i32
+        %next_ties = scalar.addi %seen_ties, %chunk_ties : i32
+        %next_selected = scalar.addi %seen_selected, %chunk_selected : i32
+        scf.yield %next_ties, %next_selected : i32, i32
+      }
+    } else {
+      scf.for %slot = [%thread to %budget step %threads] {
+        %id = index.cast %slot : index to i32
+        view.store %id, %output[%token, %slot] : i32, view<[%tokens]x@@TOPB@@xi32>
+      }
+    }
+  }
+  kernel.return
+}

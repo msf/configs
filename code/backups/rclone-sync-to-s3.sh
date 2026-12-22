@@ -23,5 +23,5 @@ if [[ -t 1 ]]; then
   progress=(--progress)
 fi
 
-rclone sync --size-only --fast-list "${progress[@]}" "$repo" "$remote"
+rclone sync --size-only --exclude '/locks/**' --fast-list --delete-after --transfers 16 --checkers 32 "${progress[@]}" "$repo" "$remote"
 "$(dirname "$0")/report-success.sh" r2-sync

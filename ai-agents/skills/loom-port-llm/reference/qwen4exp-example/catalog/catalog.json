@@ -1,0 +1,53 @@
+{
+ "source": {
+  "repo": "unsloth/Qwen3.8-Flash-Next-GGUF",
+  "revision": "766911a6b7369840a91dbcd95f9f997acaab6cd6",
+  "file": "UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
+  "extra": [
+   "mtp-Qwen3.8-Flash-Next-Q8_0.gguf",
+   "mmproj-BF16.gguf"
+  ]
+ },
+ "variant": "ud-q4-k-xl",
+ "preset": "chat",
+ "mtp_variant": "ud-q4-k-xl-mtp",
+ "mtp_preset": "mtp",
+ "memory": {
+  "resident_weights_bytes": 82869011456,
+  "mtp_weights_bytes": 2775621632,
+  "kv_bytes_per_position": 25344,
+  "mtp_kv_bytes_per_position": 2116,
+  "recurrent_bytes_per_row": 115651840,
+  "workspace_gib": 4,
+  "over_cap": true,
+  "note": "the 26.8 GiB per_layer_token_embd table is read on demand (parameters.gather), not resident",
+  "vision_weights_bytes": 1073741824
+ },
+ "sdk": {
+  "hrx_loom": "0.2.0",
+  "source": "pypi",
+  "wheel_sha256": "5148f9e3a264af400ec4bae38bd7b06bf551d28cc33b7a61d67f7bcefa590438",
+  "hrx_system_sha": "0cd370f2baaa0cfef47cc23007f1a109906f8a52"
+ },
+ "tokenizer": "Qwen/Qwen3.8-Flash-Next",
+ "context": 262144,
+ "prefill_capacity": 4096,
+ "serve": {
+  "args": [
+   "--pool_backing=fixed"
+  ],
+  "committed_bytes": 97000000000
+ },
+ "vision": {
+  "variant": "ud-q4-k-xl-vision",
+  "preset": "vision",
+  "mtp_variant": "ud-q4-k-xl-vision-mtp",
+  "mtp_preset": "vision-mtp",
+  "block": {
+   "family": "qwen3vl_merger",
+   "img_begin": "<|vision_start|>",
+   "img_end": "<|vision_end|>",
+   "mrope": true
+  }
+ }
+}

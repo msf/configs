@@ -1,0 +1,27 @@
+// SDK 0.3.0: consume the proposal count recorded by the speculative verifier.
+func.def public @publish_epoch_pc(%control_state: buffer, %plan: buffer, %media_plan: buffer, %count: i32, %first_media_count: i32, %next_media_count: i32, %verified: i32, %continues: i32, %next_speculative: buffer, %ordinary: buffer, %first_results: buffer, %next_results: buffer, %progress: buffer, %proposal_counts: buffer) {
+  func.call @publish_epoch(%control_state, %plan, %media_plan, %count, %first_media_count, %next_media_count, %verified, %continues, %next_speculative, %ordinary, %first_results, %next_results, %progress) : (buffer, buffer, buffer, i32, i32, i32, i32, i32, buffer, buffer, buffer, buffer, buffer)
+  %c0_pc = scalar.constant 0 : i32
+  %origin_pc = index.constant 0 : offset
+  %pc_bytes = buffer.length %proposal_counts
+  buffer.fill %c0_pc, %proposal_counts[%origin_pc], %pc_bytes : i32
+  %ver_pc = scalar.cmpi ne, %verified, %c0_pc : i32
+  scf.if %ver_pc {
+    %c0_i = index.constant 0 : index
+    %c1_i = index.constant 1 : index
+    %c7_32 = scalar.constant 7 : i32
+    %c8_32 = scalar.constant 8 : i32
+    %cnt_b = scalar.assume %count [range(%count, 1, 2147483647)] : i32
+    %len_i = index.cast %cnt_b : i32 to index
+    %recs_pc = buffer.view %first_results[%origin_pc] : buffer -> view<[%len_i]x10xi32>
+    %pout = buffer.view %proposal_counts[%origin_pc] : buffer -> view<[%len_i]xi32>
+    scf.for %i_pc = [%c0_i to %len_i step %c1_i] {
+      %outs_pc = view.load %recs_pc[%i_pc, 1] : view<[%len_i]x10xi32> -> i32
+      %slot9 = view.load %recs_pc[%i_pc, 9] : view<[%len_i]x10xi32> -> i32
+      %is8 = scalar.cmpi eq, %outs_pc, %c8_32 : i32
+      %nc = scf.select %is8, %c7_32, %slot9 : i32
+      view.store %nc, %pout[%i_pc] : i32, view<[%len_i]xi32>
+    }
+  }
+  func.return
+}

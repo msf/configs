@@ -1,0 +1,126 @@
+// Flash-Next routing command composition.
+// The prepared stage supplies capacities and parameter bindings; these
+// commands own intermediate buffers and ordered device launches.
+
+config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
+
+kernel.decl @route_project_single(%active_rows: index) launch(%span_arg: buffer, %input_arg: buffer, %route_weight_arg: buffer, %shared_weight_arg: buffer, %logits_arg: buffer, %gate_arg: buffer)
+
+kernel.decl @route_project_shared(%active_rows: index) launch(%span_arg: buffer, %input_arg: buffer, %route_weight_arg: buffer, %shared_weight_arg: buffer, %logits_arg: buffer, %gate_arg: buffer)
+
+kernel.decl @route_project_tile(%active_rows: index) launch(%span_arg: buffer, %input_arg: buffer, %route_weight_arg: buffer, %shared_weight_arg: buffer, %logits_arg: buffer, %gate_arg: buffer)
+
+kernel.decl @flash_next_route_matrix(%active_rows: index) launch(%span_arg: buffer, %input_arg: buffer, %route_weight_arg: buffer, %shared_weight_arg: buffer, %logits_arg: buffer, %gate_arg: buffer)
+
+func.decl pure @flash_next_coefficient_rows(%rows: index) -> (index, index)
+
+func.def public pure inline @route_projection_rows(%workload_count: index) -> (index, index, index, index) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %tile_begin = index.constant 64 : index
+  %full_precision_rows, %matrix_rows = func.call pure @flash_next_coefficient_rows(%workload_count) : (index) -> (index, index)
+  %single = index.cmp eq, %full_precision_rows, %c1 : index
+  %multiple = index.cmp ugt, %full_precision_rows, %c1 : index
+  %below_tile = index.cmp ult, %full_precision_rows, %tile_begin : index
+  %shared = scalar.andi %multiple, %below_tile : i1
+  %single_rows = scf.select %single, %c1, %c0 : index
+  %shared_rows = scf.select %shared, %full_precision_rows, %c0 : index
+  %tile_rows = scf.select %below_tile, %c0, %full_precision_rows : index
+  func.return %single_rows, %shared_rows, %tile_rows, %matrix_rows : index, index, index, index
+}
+
+command.def public @route_project(%workload_count: index) launch(%span_arg: buffer, %input_arg: buffer, %route_weight_arg: buffer, %shared_weight_arg: buffer, %logits_arg: buffer, %gate_arg: buffer) {
+  %single_rows, %shared_rows, %tile_rows, %matrix_rows = func.call pure @route_projection_rows(%workload_count) : (index) -> (index, index, index, index)
+  command.concurrent {
+    kernel.launch @route_project_single[%single_rows](%span_arg, %input_arg, %route_weight_arg, %shared_weight_arg, %logits_arg, %gate_arg) : [index](buffer, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @route_project_shared[%shared_rows](%span_arg, %input_arg, %route_weight_arg, %shared_weight_arg, %logits_arg, %gate_arg) : [index](buffer, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @route_project_tile[%tile_rows](%span_arg, %input_arg, %route_weight_arg, %shared_weight_arg, %logits_arg, %gate_arg) : [index](buffer, buffer, buffer, buffer, buffer, buffer)
+    kernel.launch @flash_next_route_matrix[%matrix_rows](%span_arg, %input_arg, %route_weight_arg, %shared_weight_arg, %logits_arg, %gate_arg) : [index](buffer, buffer, buffer, buffer, buffer, buffer)
+  }
+  command.return
+}
+
+kernel.decl @route_top10(%active_rows: index) launch(%span_arg: buffer, %logits_arg: buffer, %ids_arg: buffer, %weights_arg: buffer)
+
+func.decl pure @flash_next_shared_overlap() -> (i1)
+
+kernel.decl @expert_route_prefetch(%chunks: index) launch(%expert_words: index, %logits_arg: buffer, %gate_arg: buffer, %up_arg: buffer, %sink_arg: buffer)
+
+config.decl @flash_next.route_prefetch : %value: index where [range(%value, 0, 4)]
+
+// Routed gate/up warm-up beside route_top10 (config route_prefetch: 64 KiB
+// chunks per selected expert and matrix) for one-token packets only.
+command.def @flash_next_route_expert_prefetch(%workload_count: index, %layer: index) launch(%parameters: buffer, %logits: buffer) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c48 = index.constant 48 : index
+  %configured = config.get @flash_next.route_prefetch : index
+  %single = index.cmp eq, %workload_count, %c1 : index
+  %chunks = scf.select %single, %configured, %c0 : index
+  %sink_bytes = index.constant 16 : offset
+  %sink = buffer.alloca<global> align(16) %sink_bytes : buffer
+  %q8 = index.cmp eq, %layer, %c48 : index
+  %q5 = index.cmp eq, %layer, %c2 : index
+  scf.if %q8 {
+    %words = index.constant 108800 : index
+    %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<512x640x80x34xi8>
+    %up_weight = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<512x640x80x34xi8>
+    kernel.launch @expert_route_prefetch[%chunks](%words, %logits, %gate_weight, %up_weight, %sink) : [index](index, buffer, view<512x640x80x34xi8>, view<512x640x80x34xi8>, buffer)
+  } else {
+    scf.if %q5 {
+      %words = index.constant 70400 : index
+      %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<512x640x10x176xi8>
+      %up_weight = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<512x640x10x176xi8>
+      kernel.launch @expert_route_prefetch[%chunks](%words, %logits, %gate_weight, %up_weight, %sink) : [index](index, buffer, view<512x640x10x176xi8>, view<512x640x10x176xi8>, buffer)
+    } else {
+      %words = index.constant 57600 : index
+      %gate_weight = command.parameter %parameters, "blk.{}.ffn_gate_exps.weight"[%layer] : view<512x640x10x144xi8>
+      %up_weight = command.parameter %parameters, "blk.{}.ffn_up_exps.weight"[%layer] : view<512x640x10x144xi8>
+      kernel.launch @expert_route_prefetch[%chunks](%words, %logits, %gate_weight, %up_weight, %sink) : [index](index, buffer, view<512x640x10x144xi8>, view<512x640x10x144xi8>, buffer)
+    }
+  }
+  command.return
+}
+
+command.decl @flash_next_shared_expert_gate_up(%workload_count: index, %layer: index) launch(%parameters: buffer, %span: buffer, %input: buffer, %shared_hidden: buffer)
+
+command.decl @flash_next_shared_expert_down(%workload_count: index, %layer: index) launch(%parameters: buffer, %span: buffer, %shared_hidden: buffer, %shared: buffer)
+
+// With ffn_shared_overlap the shared expert rides the routing launches: its
+// gate/up reads the same mixed input as the latency-bound router projection
+// (17 us for 2.6 MB at decode) and its down runs beside the top-10 selection.
+// Each launch keeps its own kernel, operands and outputs (%shared_hidden,
+// %shared are disjoint from the logits, ids and weights), so every published
+// value is unchanged; flash_next_experts then skips its shared launches.
+command.def public @flash_next_route(%workload_count: index, %layer: index) launch(%parameters: buffer, %span: buffer, %input: buffer, %ids: buffer, %weights: buffer, %shared_gate: buffer, %shared_hidden: buffer, %shared: buffer) {
+  %tokens = config.get @flash_next.token_count : index
+  %row_bytes = index.constant 2048 : offset
+  %bytes = index.scale %tokens, %row_bytes : index, offset -> offset
+  %logits = buffer.alloca<global> align(256) %bytes : buffer
+  // F32 checkpoint bindings; weights.loom packs each row to BF16 in place at load.
+  %route_weight = command.parameter %parameters, "blk.{}.ffn_gate_inp.weight"[%layer] : view<512x2560xf32>
+  %shared_weight = command.parameter %parameters, "blk.{}.ffn_gate_inp_shexp.weight"[%layer] : view<2560xf32>
+  %overlap = func.call pure @flash_next_shared_overlap() : () -> (i1)
+  scf.if %overlap {
+    command.concurrent {
+      command.launch @route_project[%workload_count](%span, %input, %route_weight, %shared_weight, %logits, %shared_gate) : [index](buffer, buffer, view<512x2560xf32>, view<2560xf32>, buffer, buffer)
+      command.launch @flash_next_shared_expert_gate_up[%workload_count, %layer](%parameters, %span, %input, %shared_hidden) : [index, index](buffer, buffer, buffer, buffer)
+    }
+  } else {
+    command.launch @route_project[%workload_count](%span, %input, %route_weight, %shared_weight, %logits, %shared_gate) : [index](buffer, buffer, view<512x2560xf32>, view<2560xf32>, buffer, buffer)
+  }
+  // The selection, the routed gate/up warm-up (which repeats the selection
+  // itself and only reads) and, with the overlap, the shared down share one
+  // launch group; none reads what another writes.
+  command.concurrent {
+    kernel.launch @route_top10[%workload_count](%span, %logits, %ids, %weights) : [index](buffer, buffer, buffer, buffer)
+    command.launch @flash_next_route_expert_prefetch[%workload_count, %layer](%parameters, %logits) : [index, index](buffer, buffer)
+    command.serial {
+      scf.if %overlap {
+        command.launch @flash_next_shared_expert_down[%workload_count, %layer](%parameters, %span, %shared_hidden, %shared) : [index, index](buffer, buffer, buffer, buffer)
+      }
+    }
+  }
+  command.return
+}

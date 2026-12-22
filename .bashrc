@@ -29,6 +29,7 @@ alias term='xterm -bg black -fg grey -fa Monospace -fs 9 -u8'
 alias ipy='ipython -nobanner -noconfirm_exit'
 alias ack='ack-grep'
 alias dstat='dstat -c -d -n -m -s -y'
+alias dool='dool -cdnmy'
 alias vac="source env/bin/activate"
 alias vim="nvim"
 

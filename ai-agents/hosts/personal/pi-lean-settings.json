@@ -1,0 +1,49 @@
+{
+  "lastChangelogVersion": "1.10.0",
+  "defaultProvider": "local",
+  "defaultModel": "muse-glimmer-1.5",
+  "defaultThinkingLevel": "xhigh",
+  "hideThinkingBlock": false,
+  "quietStartup": true,
+  "treeFilterMode": "all",
+  "theme": "dark",
+  "steeringMode": "all",
+  "followUpMode": "all",
+  "httpIdleTimeoutMs": 0,
+  "retry": {
+    "enabled": true,
+    "maxRetries": 1,
+    "baseDelayMs": 2000,
+    "provider": {
+      "timeoutMs": 3600000,
+      "maxRetries": 0,
+      "maxRetryDelayMs": 60000
+    }
+  },
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 32768,
+    "keepRecentTokens": 49152,
+    "modelOverrides": {
+      "local/qwen4": { "reserveTokens": 49152 },
+      "local/muse-glimmer-1.5": { "reserveTokens": 49152 }
+    }
+  },
+  "branchSummary": {
+    "reserveTokens": 32768
+  },
+  "enabledModels": [
+    "local/qwen38-27b",
+    "local/muse-glimmer-1.5",
+    "local/qwen4-moe",
+    "local/qwen4"
+  ],
+  "skills": [
+    "~/.pi/agent/skills"
+  ],
+  "prompts": [
+    "~/.pi/agent/prompts/implement.md",
+    "~/.pi/agent/prompts/implement-and-review.md",
+    "~/.pi/agent/prompts/scout-and-plan.md"
+  ]
+}

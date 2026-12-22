@@ -1,0 +1,55 @@
+{
+  "providers": {
+    "local": {
+      "baseUrl": "http://127.0.0.1:8090/v1",
+      "api": "openai-completions",
+      "apiKey": "llama-swap",
+      "compat": {
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": true,
+        "supportsUsageInStreaming": false,
+        "maxTokensField": "max_tokens"
+      },
+      "models": [
+        {
+          "id": "qwen38-27b",
+          "name": "Qwen3.8 27B IQ4_R L-v4 (radiance)",
+          "reasoning": true,
+          "thinkingLevelMap": { "off": "none", "minimal": null, "medium": null, "xhigh": "xhigh" },
+          "input": ["text", "image"],
+          "contextWindow": 131072,
+          "maxTokens": 32768,
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+        },
+        {
+          "id": "qwen4-moe",
+          "name": "Qwen4 35B-A3B UD-IQ4_XS + MTP (reasoning)",
+          "reasoning": true,
+          "contextWindow": 131072,
+          "maxTokens": 32768,
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+        },
+        {
+          "id": "muse-glimmer-1.5",
+          "name": "Muse Glimmer 1.5 30B IQ4R-V4 (radiance)",
+          "reasoning": true,
+          "thinkingLevelMap": { "off": null, "minimal": null, "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh" },
+          "input": ["text"],
+          "contextWindow": 262144,
+          "maxTokens": 49152,
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+        },
+        {
+          "id": "qwen4",
+          "name": "Qwen4 35B-A3B IQ4R-V4 (radiance)",
+          "reasoning": true,
+          "thinkingLevelMap": { "off": "none", "minimal": null, "medium": null, "xhigh": "xhigh" },
+          "input": ["text", "image"],
+          "contextWindow": 278528,
+          "maxTokens": 49152,
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+        }
+      ]
+    }
+  }
+}

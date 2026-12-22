@@ -1,0 +1,19 @@
+{
+ "drafting": {
+  "acceptance": 0.68,
+  "depth": 3,
+  "method": "dflash",
+  "tokens_per_pass": 3.04
+ },
+ "metrics": {
+  "decode": {
+   "acceptance": 0.325,
+   "acceptance_from": "session",
+   "ceiling": 197.5,
+   "efficiency": 0.5,
+   "single_pass": 100.0,
+   "tokens_per_pass": 1.975
+  }
+ },
+ "note": "; decode rows with speculative decoding: verify passes × (1 + acceptance × depth 3) tokens per pass, the drafter's cost not counted, with the acceptance measured in the row's own session: decode 32 %; single-pass ceiling (no acceptance measured on this package) for decode at 2k, decode at 32k; 4 streams run without drafting, so its ceiling is single-pass"
+}

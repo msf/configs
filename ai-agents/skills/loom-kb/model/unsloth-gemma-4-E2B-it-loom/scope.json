@@ -1,0 +1,69 @@
+{
+ "scope": "model/unsloth-gemma-4-E2B-it-loom",
+ "match": {
+  "slug": [
+   "unsloth-gemma-4-E2B-it-loom"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "set": {
+    "draft.assist.head_argmax": true,
+    "draft.assist.head_q5": true,
+    "draft.assist.norm_q8": true,
+    "decode.quant_q8.fast": true,
+    "decode.fuse.post_add_dead_norm": true,
+    "decode.mv.f32_pack": true,
+    "decode.mv.f32_pack_t": true,
+    "decode.mv.f32_pack_u1": true,
+    "decode.fuse.qkv": true,
+    "decode.fuse.ple_gate": true,
+    "decode.attn.gd512_mt": true,
+    "decode.attn.gd512_wmma": true,
+    "decode.attn.gd512_pcomb": true,
+    "decode.attn.gd_short": true,
+    "decode.attn.gd_short.fuse": true,
+    "prefill.prune_shared_gather": true,
+    "prefill.attn.flash2_swa_split": true,
+    "prefill.gemm.m256_f16o": true,
+    "prefill.gemm.m256_g32": true,
+    "prefill.gemm.m256_a32": true,
+    "prefill.fuse.post_norm_noh": true,
+    "prefill.attn.o16": true,
+    "prefill.fuse.norm_s_rs": true,
+    "prefill.fuse.post_add_rs": true,
+    "prefill.fuse.ple_gate_rs": true
+   },
+   "evidence": "exp-e2b-opt (Strix Halo optimization stack, set = round 2c stack + GD512_PCOMB). DevLab Strix Halo: round 2a runs 46753453077 / 46753455735 (opt1 gates:dev PASS; f32 PLE matvec unroll decode +2.6/+1.9 %, c4 +1.6/+3.4 %), round 2b run 46757859450 (ktest 195/195, textmatch 3/3; NORM_Q8_FUSE dropped), round 2c run 46763242478 (stack: gates:dev PASS, func pass, ktest 200/200; decode 148.9 card -> 172.6 tok/s, decode_32k 103.2 -> 130.8, prefill 1k/32k 4178/2766 -> 12.8k/8.3k; Q5 assistant head +5 % decode vs Q8). Round 2d run 46767541925: GD512_PCOMB decode_32k 14.33 -> 13.62 ms per verify step (-5 %); GD_SHORT2 tied GD_SHORT+FUSE (not shipped). Dual-target package: every key but decode.attn.gd512_wmma / prefill.gemm.m256_g32 / m256_a32 (gfx11 only) also changes the R9700 programs; prefill.fuse.post_norm_noh true overrides the gemma4 family rule for this model (the stack's ktest and gates ran with it)."
+  },
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "exec.prefill_capacity": 4096
+   },
+   "evidence": "migrated from the R9700 fit table (.github/devlab/r9700_fit.json r9700_execution / ctx_cap, measured on the R9700 DevLab runner; #609 #613 #615 #617 #618 #619 #628 #630); values unchanged"
+  },
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "exec.prefill_capacity": 2048
+   },
+   "evidence": "exp-e2b-opt round 2a runs 46753453077 / 46753455735 (Strix Halo, same job, prefill chunk 2048 vs 1024): prefill 1k +13/+7 %, 2k tie, 8k ~tie, 16k +2/+3 %, 32k +4/+5 %, decode tie."
+  },
+  {
+   "set": {
+    "memory.ple_stream": false
+   },
+   "evidence": "Overrides the gemma4 family rule (memory.ple_stream on for E-models). PR #1785, uplift qualification 46912115386: E2B is fast enough that the per-epoch row read (serial, before the target stage) shows. R9700 prefill_1k -14.2 %, prefill_2k -17.2 % (rows cross PCIe; fails), prefill_8k -9.2 %, decode -3.4 %; Strix decode_32k -3.7 %, streams4 -5.6 %. Overlapping the read with the embedding and layer 0 is the lever that would bring it in."
+  }
+ ]
+}

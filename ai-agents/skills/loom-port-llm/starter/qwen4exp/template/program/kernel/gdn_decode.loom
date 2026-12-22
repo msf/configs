@@ -1,0 +1,394 @@
+// Fused gated delta-net decode: convolution, Q/K norms, alpha/beta
+// projections, recurrence, and the gated RMS epilogue in one launch.
+// One 512-lane workgroup owns one value head of one span. Every value keeps
+// the lane mapping, operand order, and reductions of the kernel chain it
+// replaces (gdn_convolve, gdn_alpha_beta_dot, gdn_recur, gdn_gate), so the
+// publications are bit-identical; only the intermediate planes move from
+// global memory into workgroup memory.
+//
+// The value heads h, h + 16, and h + 32 share key head h % 16. Each of those
+// three workgroups convolves that key head from the same retained history,
+// so only one may publish the next history, and only after the other two
+// have read the old one (reader and writer can be the same retained slot).
+// Each workgroup counts itself in after its last history read; the third
+// arrival publishes. Nothing waits on another workgroup, so no co-residency or
+// dispatch order is assumed. The counters must be zero at launch (the QKV
+// projection that precedes this launch clears them).
+
+config.decl @flash_next.verification_width : %value: index where [range(%value, 0, 16)]
+
+config.decl @flash_next.token_count : %value: index where [range(%value, 1, 32768)]
+
+amdgpu.target<gfx11-generic> @flash_next_gdn_decode_wave32 {subgroup_size = 32}
+
+func.decl @flash_next_span_publishes(%verification: index, %epoch: buffer, %span: index) -> (i1)
+
+func.decl @flash_next_span_count(%epoch: buffer) -> (index)
+
+func.decl @flash_next_span_state(%epoch: buffer, %rows: buffer, %span: index, %layer_origin: offset, %capacity: index) -> (index, index, i1, offset, offset)
+
+func.decl @flash_next_gdn_decay(%log_decay: f32) -> (f32)
+
+template.decl @gated_delta.update_128(%prior: vector<32xf32>, %query: vector<32xf32>, %key: vector<32xf32>, %value: f32, %decay: f32, %update_gate: f32) -> (vector<32xf32>, f32)
+
+// Tokens are processed in chunks of four. Waves 0-2 convolve the query, key,
+// and value channels of this head (gdn_convolve's wave layout: four channels
+// per lane, the Q/K norm as one wave reduction); waves 3-6 project alpha and
+// beta for one token each (gdn_alpha_beta_dot's layout). After a barrier,
+// lane quads advance the 128 state columns (gdn_recur's layout), and waves
+// 0-3 apply the gate to one token each (gdn_gate's layout).
+kernel.def target(@flash_next_gdn_decode_wave32) @gdn_decode(%active_spans: index) {
+  %heads = index.constant 48 : index
+  %threads = index.constant 512 : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%heads, %active_spans, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%row_capacity: index, %span_arg: buffer, %origins_arg: buffer, %state_origin: offset, %history_origin: offset, %qkv_arg: buffer, %conv_weight_arg: buffer, %input_arg: buffer, %alpha_weight_arg: buffer, %beta_weight_arg: buffer, %a_arg: buffer, %bias_arg: buffer, %norm_weight_arg: buffer, %z_arg: buffer, %counter_arg: buffer, %state: buffer, %history: buffer, %alpha_arg: buffer, %beta_arg: buffer, %output_arg: buffer) {
+  // State and history are views of one retained arena in production.
+  %span, %origins, %qkv, %conv_weight, %input, %alpha_weight, %beta_weight, %a, %bias, %norm_weight, %z, %counters, %alpha, %beta, %output = buffer.assume.noalias %span_arg, %origins_arg, %qkv_arg, %conv_weight_arg, %input_arg, %alpha_weight_arg, %beta_weight_arg, %a_arg, %bias_arg, %norm_weight_arg, %z_arg, %counter_arg, %alpha_arg, %beta_arg, %output_arg : buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer
+  %tokens = config.get @flash_next.token_count : index
+  %capacity = index.assume %row_capacity [range(%row_capacity, 1, %tokens)] : index
+  %verification = config.get @flash_next.verification_width : index
+  %span_index = kernel.workgroup.id<y> : index
+  %span_count = func.call @flash_next_span_count(%span) : (buffer) -> (index)
+  %live = index.cmp ult, %span_index, %span_count : index
+  scf.if %live {
+    %begin, %end, %fresh, %reader, %writer = func.call @flash_next_span_state(%span, %origins, %span_index, %state_origin, %capacity) : (buffer, buffer, index, offset, index) -> (index, index, i1, offset, offset)
+    %history_begin, %history_end, %history_fresh, %history_reader, %history_writer = func.call @flash_next_span_state(%span, %origins, %span_index, %history_origin, %capacity) : (buffer, buffer, index, offset, index) -> (index, index, i1, offset, offset)
+    %origin = index.constant 0 : offset
+    %c0_index = index.constant 0 : index
+    %c1_index = index.constant 1 : index
+    %c2_index = index.constant 2 : index
+    %c3_index = index.constant 3 : index
+    %c4 = index.constant 4 : index
+    %c8 = index.constant 8 : index
+    %c16 = index.constant 16 : index
+    %c32 = index.constant 32 : index
+    %width = index.constant 128 : index
+    %head = kernel.workgroup.id<x> : index
+    %key_head = index.rem %head, %c16 : index
+    %thread = kernel.workitem.id<x> : index
+    %wave = kernel.subgroup.id : index
+    %lane = kernel.subgroup.lane.id : index
+    %leader = index.cmp eq, %lane, %c0_index : index
+
+    // Views. Workgroup planes hold one four-token chunk.
+    %qkv_view = buffer.view %qkv[%origin] : buffer -> view<[%capacity]x10240xbf16>
+    %conv_weight_view = buffer.view %conv_weight[%origin] : buffer -> view<10240x4xf32>
+    %history_view = buffer.view %history[%history_reader] : buffer -> view<3x10240xbf16>
+    %write_history = buffer.view %history[%history_writer] : buffer -> view<3x10240xbf16>
+    %input_view = buffer.view %input[%origin] : buffer -> view<[%tokens]x2560xbf16>
+    %alpha_weight_view = buffer.view %alpha_weight[%origin] : buffer -> view<48x5120xbf16>
+    %beta_weight_view = buffer.view %beta_weight[%origin] : buffer -> view<48x5120xbf16>
+    %alpha_view = buffer.view %alpha[%origin] : buffer -> view<[%tokens]x48xf32>
+    %beta_view = buffer.view %beta[%origin] : buffer -> view<[%tokens]x48xf32>
+    %a_view = buffer.view %a[%origin] : buffer -> view<48xf32>
+    %bias_view = buffer.view %bias[%origin] : buffer -> view<48xf32>
+    %state_view = buffer.view %state[%reader] : buffer -> view<48x128x128xf32>
+    %write_state = buffer.view %state[%writer] : buffer -> view<48x128x128xf32>
+    %z_view = buffer.view %z[%origin] : buffer -> view<[%tokens]x6144xbf16>
+    %norm_weight_view = buffer.view %norm_weight[%origin] : buffer -> view<128xf32>
+    %output_view = buffer.view %output[%origin] : buffer -> view<[%tokens]x6144xbf16>
+    %counter_view = buffer.view %counters[%origin] : buffer -> view<32x16xi32>
+    %plane_bytes = index.constant 3072 : offset
+    %row_bytes = index.constant 1024 : offset
+    %scalar_bytes = index.constant 64 : offset
+    %flag_bytes = index.constant 16 : offset
+    %conv_store = buffer.alloca<workgroup> align(16) %plane_bytes : buffer
+    %raw_store = buffer.alloca<workgroup> align(16) %row_bytes : buffer
+    %scalar_store = buffer.alloca<workgroup> align(16) %scalar_bytes : buffer
+    %flag_store = buffer.alloca<workgroup> align(16) %flag_bytes : buffer
+    %window_bytes = index.constant 2304 : offset
+    %window_store = buffer.alloca<workgroup> align(16) %window_bytes : buffer
+    %window_plane = buffer.view %window_store[%origin] : buffer -> view<3x3x128xbf16>
+    %conv_plane = buffer.view %conv_store[%origin] : buffer -> view<3x4x128xbf16>
+    %raw_plane = buffer.view %raw_store[%origin] : buffer -> view<4x128xbf16>
+    %scalars = buffer.view %scalar_store[%origin] : buffer -> view<4x4xf32>
+    %flag = buffer.view %flag_store[%origin] : buffer -> view<4xi32>
+
+    // Convolution role (waves 0-2): query head, key head, this value head.
+    %convolves = index.cmp ult, %wave, %c3_index : index
+    %is_qk = index.cmp ult, %wave, %c2_index : index
+    %value_conv_head = index.add %head, %c32 : index
+    %key_conv_head = index.add %key_head, %c16 : index
+    %is_query = index.cmp eq, %wave, %c0_index : index
+    %qk_conv_head = scf.select %is_query, %key_head, %key_conv_head : index
+    %conv_head = scf.select %is_qk, %qk_conv_head, %value_conv_head : index
+    %lane_channel = index.mul %lane, %c4 : index
+    %channel = index.madd %conv_head, %width, %lane_channel : index
+    %bounded_wave = index.min %wave, %c2_index : index
+    %true = scalar.constant true : i1
+    %retained = scalar.xori %fresh, %true : i1
+
+    // Recurrence role (every lane): one quad per state column.
+    %quad_lane = index.rem %thread, %c4 : index
+    %column = index.div %thread, %c4 : index
+    %keys_per_lane = index.constant 32 : index
+    %key_begin = index.mul %quad_lane, %keys_per_lane : index
+    %quad_leader = index.cmp eq, %quad_lane, %c0_index : index
+    // Waves without a prologue role (7-15) start streaming their state at
+    // once; prologue waves issue theirs after their convolution/projection
+    // loads, so those loads never wait behind the state in the memory queue.
+    %prologue_waves = index.constant 7 : index
+    %early = index.cmp uge, %wave, %prologue_waves : index
+    %early_load = scalar.andi %early, %retained : i1
+    %c0v32 = vector.splatf 0.0 : vector<32xf32>
+    %initial_state = scf.if %early_load -> (vector<32xf32>) {
+      %stored = vector.load %state_view[%head, %column, %key_begin] : view<48x128x128xf32> -> vector<32xf32>
+      scf.yield %stored : vector<32xf32>
+    } else {
+      scf.yield %c0v32 : vector<32xf32>
+    }
+    %late = scalar.xori %early, %true : i1
+    %late_load = scalar.andi %late, %retained : i1
+    %stored_a = view.load %a_view[%head] : view<48xf32> -> f32
+    %stored_bias = view.load %bias_view[%head] : view<48xf32> -> f32
+    %c0 = scalar.constant 0.0 : f32
+    %c1 = scalar.constant 1.0 : f32
+    %epsilon = scalar.constant 9.9999999999999995e-07 : f32
+    %query_factor = scalar.constant 0.088388347648318447 : f32
+    %one_over_width = scalar.constant 0.0078125 : f32
+    %ab_first_wave = index.constant 3 : index
+
+    %final_state = scf.for %chunk = [%begin to %end step %c4](%old_state = %initial_state : vector<32xf32>) -> (vector<32xf32>) {
+      %remaining = index.sub %end, %chunk : index
+      %count = index.min %remaining, %c4 : index
+
+      // Convolution (gdn_convolve body, token loop over this chunk).
+      // Each lane keeps its own window in a private workgroup slot between
+      // chunks (BF16 is exact: every window element is a widened BF16 input).
+      scf.if %convolves {
+        %first_chunk = index.cmp eq, %chunk, %begin : index
+        %from_history = scalar.andi %first_chunk, %retained : i1
+        %c0v4 = vector.splatf 0.0 : vector<4xf32>
+        %history0, %history1, %history2 = scf.if %first_chunk -> (vector<4xf32>, vector<4xf32>, vector<4xf32>) {
+          %initial0, %initial1, %initial2 = scf.if %from_history -> (vector<4xf32>, vector<4xf32>, vector<4xf32>) {
+            %stored0 = vector.load %history_view[%c0_index, %channel] : view<3x10240xbf16> -> vector<4xbf16>
+            %stored1 = vector.load %history_view[%c1_index, %channel] : view<3x10240xbf16> -> vector<4xbf16>
+            %stored2 = vector.load %history_view[%c2_index, %channel] : view<3x10240xbf16> -> vector<4xbf16>
+            %extended0 = vector.extf %stored0 : vector<4xbf16> to vector<4xf32>
+            %extended1 = vector.extf %stored1 : vector<4xbf16> to vector<4xf32>
+            %extended2 = vector.extf %stored2 : vector<4xbf16> to vector<4xf32>
+            scf.yield %extended0, %extended1, %extended2 : vector<4xf32>, vector<4xf32>, vector<4xf32>
+          } else {
+            scf.yield %c0v4, %c0v4, %c0v4 : vector<4xf32>, vector<4xf32>, vector<4xf32>
+          }
+          scf.yield %initial0, %initial1, %initial2 : vector<4xf32>, vector<4xf32>, vector<4xf32>
+        } else {
+          %kept0 = vector.load %window_plane[%bounded_wave, %c0_index, %lane_channel] : view<3x3x128xbf16> -> vector<4xbf16>
+          %kept1 = vector.load %window_plane[%bounded_wave, %c1_index, %lane_channel] : view<3x3x128xbf16> -> vector<4xbf16>
+          %kept2 = vector.load %window_plane[%bounded_wave, %c2_index, %lane_channel] : view<3x3x128xbf16> -> vector<4xbf16>
+          %widened0 = vector.extf %kept0 : vector<4xbf16> to vector<4xf32>
+          %widened1 = vector.extf %kept1 : vector<4xbf16> to vector<4xf32>
+          %widened2 = vector.extf %kept2 : vector<4xbf16> to vector<4xf32>
+          scf.yield %widened0, %widened1, %widened2 : vector<4xf32>, vector<4xf32>, vector<4xf32>
+        }
+        %conv_weights = vector.load %conv_weight_view[%channel, %c0_index] : view<10240x4xf32> -> vector<4x4xf32>
+        %taps = vector.transpose<[1, 0]> %conv_weights : vector<4x4xf32> -> vector<4x4xf32>
+        %weight0 = vector.extract %taps[0] : vector<4x4xf32> -> vector<4xf32>
+        %weight1 = vector.extract %taps[1] : vector<4x4xf32> -> vector<4xf32>
+        %weight2 = vector.extract %taps[2] : vector<4x4xf32> -> vector<4xf32>
+        %weight3 = vector.extract %taps[3] : vector<4x4xf32> -> vector<4xf32>
+        %out0, %out1, %out2 = scf.for %ordinal = [%c0_index to %count step %c1_index](%h0 = %history0 : vector<4xf32>, %h1 = %history1 : vector<4xf32>, %h2 = %history2 : vector<4xf32>) -> (vector<4xf32>, vector<4xf32>, vector<4xf32>) {
+          %chunk_token = index.add %chunk, %ordinal : index
+          %token = index.assume %chunk_token [lt(%chunk_token, %end)] : index
+          %stored = vector.load %qkv_view[%token, %channel] : view<[%capacity]x10240xbf16> -> vector<4xbf16>
+          %current = vector.extf %stored : vector<4xbf16> to vector<4xf32>
+          %product = vector.mulf %h0, %weight0 : vector<4xf32>
+          %sum1 = vector.fmaf %h1, %weight1, %product : vector<4xf32>
+          %sum2 = vector.fmaf %h2, %weight2, %sum1 : vector<4xf32>
+          %sum = vector.fmaf %current, %weight3, %sum2 : vector<4xf32>
+          %activated = vector.siluf<afn> %sum : vector<4xf32>
+          %packed = vector.fptrunc %activated : vector<4xf32> to vector<4xbf16>
+          vector.store %packed, %conv_plane[%bounded_wave, %ordinal, %lane_channel] : vector<4xbf16>, view<3x4x128xbf16>
+          scf.if %is_qk {
+            %published = vector.extf %packed : vector<4xbf16> to vector<4xf32>
+            %squares = vector.mulf %published, %published : vector<4xf32>
+            %partial = vector.reduce<addf> %squares, %c0 : vector<4xf32>, f32
+            %length_squared = kernel.subgroup.reduce<addf> %partial : f32
+            scf.if %leader {
+              %biased = scalar.addf %length_squared, %epsilon : f32
+              %inverse = scalar.rsqrtf<afn> %biased : f32
+              view.store %inverse, %scalars[%bounded_wave, %ordinal] : f32, view<4x4xf32>
+            }
+          }
+          scf.yield %h1, %h2, %current : vector<4xf32>, vector<4xf32>, vector<4xf32>
+        }
+        %window0 = vector.fptrunc %out0 : vector<4xf32> to vector<4xbf16>
+        %window1 = vector.fptrunc %out1 : vector<4xf32> to vector<4xbf16>
+        %window2 = vector.fptrunc %out2 : vector<4xf32> to vector<4xbf16>
+        vector.store %window0, %window_plane[%bounded_wave, %c0_index, %lane_channel] : vector<4xbf16>, view<3x3x128xbf16>
+        vector.store %window1, %window_plane[%bounded_wave, %c1_index, %lane_channel] : vector<4xbf16>, view<3x3x128xbf16>
+        vector.store %window2, %window_plane[%bounded_wave, %c2_index, %lane_channel] : vector<4xbf16>, view<3x3x128xbf16>
+      }
+
+      // Alpha/beta projection (gdn_alpha_beta_dot body), one wave per token.
+      %ab_end = index.add %ab_first_wave, %count : index
+      %projects_low = index.cmp uge, %wave, %ab_first_wave : index
+      %projects_high = index.cmp ult, %wave, %ab_end : index
+      %projects = scalar.andi %projects_low, %projects_high : i1
+      scf.if %projects {
+        %projection_wave = index.sub %wave, %ab_first_wave : index
+        %ordinal = index.assume %projection_wave [range(%projection_wave, 0, 3)] : index
+        %chunk_token = index.add %chunk, %ordinal : index
+        %token = index.assume %chunk_token [lt(%chunk_token, %end)] : index
+        %stride = index.constant 256 : index
+        %hidden = index.constant 2560 : index
+        %first = index.mul %lane, %c8 : index
+        %c0v8 = vector.splatf 0.0 : vector<8xf32>
+        %alpha_partial, %beta_partial = scf.for %feature = [%first to %hidden step %stride](%alpha_acc = %c0v8 : vector<8xf32>, %beta_acc = %c0v8 : vector<8xf32>) -> (vector<8xf32>, vector<8xf32>) {
+          %packed = vector.load %input_view[%token, %feature] : view<[%tokens]x2560xbf16> -> vector<8xbf16>
+          %values = vector.extf %packed : vector<8xbf16> to vector<8xf32>
+          %alpha_packed = vector.load %alpha_weight_view[%head, %feature] : view<48x5120xbf16> -> vector<8xbf16>
+          %beta_packed = vector.load %beta_weight_view[%head, %feature] : view<48x5120xbf16> -> vector<8xbf16>
+          %alpha_values = vector.extf %alpha_packed : vector<8xbf16> to vector<8xf32>
+          %beta_values = vector.extf %beta_packed : vector<8xbf16> to vector<8xf32>
+          %next_alpha = vector.fmaf %values, %alpha_values, %alpha_acc : vector<8xf32>
+          %next_beta = vector.fmaf %values, %beta_values, %beta_acc : vector<8xf32>
+          scf.yield %next_alpha, %next_beta : vector<8xf32>, vector<8xf32>
+        }
+        %alpha_lane = vector.reduce<addf> %alpha_partial, %c0 : vector<8xf32>, f32
+        %beta_lane = vector.reduce<addf> %beta_partial, %c0 : vector<8xf32>, f32
+        %alpha_result = kernel.subgroup.reduce<addf> %alpha_lane : f32
+        %beta_result = kernel.subgroup.reduce<addf> %beta_lane : f32
+        scf.if %leader {
+          view.store %alpha_result, %scalars[%c2_index, %ordinal] : f32, view<4x4xf32>
+          view.store %beta_result, %scalars[%c3_index, %ordinal] : f32, view<4x4xf32>
+          // Speculative capture replays alpha/beta from these planes.
+          view.store %alpha_result, %alpha_view[%token, %head] : f32, view<[%tokens]x48xf32>
+          view.store %beta_result, %beta_view[%token, %head] : f32, view<[%tokens]x48xf32>
+        }
+      }
+      %entry = index.cmp eq, %chunk, %begin : index
+      %entry_load = scalar.andi %entry, %late_load : i1
+      %chunk_state = scf.if %entry_load -> (vector<32xf32>) {
+        %stored = vector.load %state_view[%head, %column, %key_begin] : view<48x128x128xf32> -> vector<32xf32>
+        scf.yield %stored : vector<32xf32>
+      } else {
+        scf.yield %old_state : vector<32xf32>
+      }
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+
+      // Recurrence (gdn_recur body) over the chunk.
+      %next_state = scf.for %ordinal = [%c0_index to %count step %c1_index](%old = %chunk_state : vector<32xf32>) -> (vector<32xf32>) {
+        %query_inverse = view.load %scalars[%c0_index, %ordinal] : view<4x4xf32> -> f32
+        %key_inverse = view.load %scalars[%c1_index, %ordinal] : view<4x4xf32> -> f32
+        %query_scale = scalar.mulf %query_inverse, %query_factor : f32
+        %query_scales = vector.splat %query_scale : vector<32xf32>
+        %key_scales = vector.splat %key_inverse : vector<32xf32>
+        %alpha_value = view.load %scalars[%c2_index, %ordinal] : view<4x4xf32> -> f32
+        %biased = scalar.addf %alpha_value, %stored_bias : f32
+        %positive = scalar.softplusf<afn> %biased : f32
+        %log_decay = scalar.mulf %positive, %stored_a : f32
+        %decay = func.call @flash_next_gdn_decay(%log_decay) : (f32) -> (f32)
+        %packed_value = view.load %conv_plane[%c2_index, %ordinal, %column] : view<3x4x128xbf16> -> bf16
+        %value = scalar.extf %packed_value : bf16 to f32
+        %beta_value = view.load %scalars[%c3_index, %ordinal] : view<4x4xf32> -> f32
+        %negative_beta = scalar.negf %beta_value : f32
+        %beta_exp = scalar.expf<afn> %negative_beta : f32
+        %beta_denominator = scalar.addf %c1, %beta_exp : f32
+        %beta_gate = scalar.divf %c1, %beta_denominator : f32
+        // Gate scalars first, then the key, then the query (consumed only
+        // after the prediction): this order keeps a lane at 120 VGPRs, so
+        // three workgroups fit a WGP and all 48 heads of a span are resident.
+        %packed_key = vector.load %conv_plane[%c1_index, %ordinal, %key_begin] : view<3x4x128xbf16> -> vector<32xbf16>
+        %key_values = vector.extf %packed_key : vector<32xbf16> to vector<32xf32>
+        %key_rows = vector.mulf %key_values, %key_scales : vector<32xf32>
+        %packed_query = vector.load %conv_plane[%c0_index, %ordinal, %key_begin] : view<3x4x128xbf16> -> vector<32xbf16>
+        %query_values = vector.extf %packed_query : vector<32xbf16> to vector<32xf32>
+        %query_rows = vector.mulf %query_values, %query_scales : vector<32xf32>
+        %next, %output_value = template.apply<@gated_delta.update_128>(%old, %query_rows, %key_rows, %value, %decay, %beta_gate) : (vector<32xf32>, vector<32xf32>, vector<32xf32>, f32, f32, f32) -> (vector<32xf32>, f32)
+        scf.if %quad_leader {
+          %packed_output = scalar.fptrunc %output_value : f32 to bf16
+          view.store %packed_output, %raw_plane[%ordinal, %column] : bf16, view<4x128xbf16>
+        }
+        scf.yield %next : vector<32xf32>
+      }
+      kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+
+      // Gated RMS epilogue (gdn_gate body), one wave per token. The next
+      // chunk's first barrier orders these reads before its raw writes.
+      %gates = index.cmp ult, %wave, %count : index
+      scf.if %gates {
+        %ordinal = index.assume %wave [range(%wave, 0, 3)] : index
+        %chunk_token = index.add %chunk, %ordinal : index
+        %token = index.assume %chunk_token [lt(%chunk_token, %end)] : index
+        %component = index.mul %lane, %c4 : index
+        %gate_channel = index.madd %head, %width, %component : index
+        %packed_raw = vector.load %raw_plane[%ordinal, %component] : view<4x128xbf16> -> vector<4xbf16>
+        %packed_z = vector.load %z_view[%token, %gate_channel] : view<[%tokens]x6144xbf16> -> vector<4xbf16>
+        %values = vector.extf %packed_raw : vector<4xbf16> to vector<4xf32>
+        %z_values = vector.extf %packed_z : vector<4xbf16> to vector<4xf32>
+        %weights = vector.load %norm_weight_view[%component] : view<128xf32> -> vector<4xf32>
+        %squares = vector.mulf %values, %values : vector<4xf32>
+        %partial = vector.reduce<addf> %squares, %c0 : vector<4xf32>, f32
+        %sum = kernel.subgroup.reduce<addf> %partial : f32
+        %mean = scalar.mulf %sum, %one_over_width : f32
+        %biased = scalar.addf %mean, %epsilon : f32
+        %inverse = scalar.rsqrtf<afn> %biased : f32
+        %inverses = vector.splat %inverse : vector<4xf32>
+        %unit = vector.mulf %values, %inverses : vector<4xf32>
+        %scaled = vector.mulf %unit, %weights : vector<4xf32>
+        %negative = vector.negf %z_values : vector<4xf32>
+        %exponential = vector.expf<afn> %negative : vector<4xf32>
+        %c1v = vector.splatf 1.0 : vector<4xf32>
+        %denominator = vector.addf %c1v, %exponential : vector<4xf32>
+        %gated = vector.divf %scaled, %denominator : vector<4xf32>
+        %packed = vector.fptrunc %gated : vector<4xf32> to vector<4xbf16>
+        vector.store %packed, %output_view[%token, %gate_channel] : vector<4xbf16>, view<[%tokens]x6144xbf16>
+      }
+      scf.yield %next_state : vector<32xf32>
+    }
+
+    // Every read of the old history is complete (its values were consumed
+    // before the first barrier). Count this workgroup in for its key head;
+    // the release covers no state store, which is issued afterwards.
+    %first_thread = index.cmp eq, %thread, %c0_index : index
+    scf.if %first_thread {
+      %c1_word = scalar.constant 1 : i32
+      // The dispatch launches at most 31 spans (gdn_decode_rows).
+      %bounded_span = index.assume %span_index [range(%span_index, 0, 31)] : index
+      %arrivals = view.atomic.rmw<addi> %c1_word, %counter_view[%bounded_span, %key_head] {ordering = acq_rel, scope = device} : i32, view<32x16xi32> -> i32
+      view.store %arrivals, %flag[%c0_index] : i32, view<4xi32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %arrivals = view.load %flag[%c0_index] : view<4xi32> -> i32
+
+    %publish = func.call @flash_next_span_publishes(%verification, %span, %span_index) : (index, buffer, index) -> (i1)
+    scf.if %publish {
+      vector.store %final_state, %write_state[%head, %column, %key_begin] : vector<32xf32>, view<48x128x128xf32>
+    }
+
+    // Retained convolution history. This workgroup alone reads and writes
+    // its value channels. The key head's query/key channels go to the third
+    // of the three workgroups that read them; every one holds the same window.
+    %two = scalar.constant 2 : i32
+    %last = scalar.cmpi eq, %arrivals, %two : i32
+    %is_value = index.cmp eq, %wave, %c2_index : index
+    %qk_owner = scalar.andi %is_qk, %last : i1
+    %owner = scalar.ori %is_value, %qk_owner : i1
+    %publish_history = scalar.andi %publish, %owner : i1
+    scf.if %publish_history {
+      %packed0 = vector.load %window_plane[%bounded_wave, %c0_index, %lane_channel] : view<3x3x128xbf16> -> vector<4xbf16>
+      %packed1 = vector.load %window_plane[%bounded_wave, %c1_index, %lane_channel] : view<3x3x128xbf16> -> vector<4xbf16>
+      %packed2 = vector.load %window_plane[%bounded_wave, %c2_index, %lane_channel] : view<3x3x128xbf16> -> vector<4xbf16>
+      vector.store %packed0, %write_history[%c0_index, %channel] : vector<4xbf16>, view<3x10240xbf16>
+      vector.store %packed1, %write_history[%c1_index, %channel] : vector<4xbf16>, view<3x10240xbf16>
+      vector.store %packed2, %write_history[%c2_index, %channel] : vector<4xbf16>, view<3x10240xbf16>
+    }
+  }
+  kernel.return
+}
+
+// The QKV projection clears the arrival counters of the launch that follows
+// it; this helper is that clear, callable from any workgroup-zero lane.
+func.def public inline @flash_next_gdn_decode_clear(%counter_words: index, %thread: index, %counters: buffer) {
+  %origin = index.constant 0 : offset
+  %threads = index.constant 256 : index
+  %words = index.assume %counter_words [range(%counter_words, 0, 512)] : index
+  %view = buffer.view %counters[%origin] : buffer -> view<[%words]xi32>
+  %zero = scalar.constant 0 : i32
+  scf.for %word = [%thread to %words step %threads] {
+    view.store %zero, %view[%word] : i32, view<[%words]xi32>
+  }
+  func.return
+}

@@ -1,0 +1,47 @@
+{
+ "scope": "model/ggml-org-Qwen3.6-35B-A3B-loom",
+ "match": {
+  "slug": [
+   "ggml-org-Qwen3.6-35B-A3B-loom"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {
+    "devices": [
+     "radeon-r9700"
+    ]
+   },
+   "set": {
+    "exec.prefill_capacity": 2048,
+    "exec.context_capacity": 84992,
+    "exec.pool_capacity": 84992,
+    "exec.context_cap": 84992
+   },
+   "evidence": "migrated from the R9700 fit table (.github/devlab/r9700_fit.json r9700_execution / ctx_cap, measured on the R9700 DevLab runner; #609 #613 #615 #617 #618 #619 #628 #630); values unchanged"
+  },
+  {
+   "when": {
+    "devices": [
+     "rdna4"
+    ]
+   },
+   "set": {
+    "decode.attn.kv_once.d256": true
+   },
+   "evidence": "The drafted-qwen35moe rule (decode.attn.kv_once.d256=false, arch/llm/moe/qwen35moe) fixes decode_32k on both GPUs but costs this model R9700 decode_2k: 0.930 (run 43636425163) and 0.895 (run 43652305001, band 0.04) vs the staging package before the rule, while decode_32k gained +20..23 %. The gfx12 twin keeps the K/V-once body (the pre-rule R9700 programs, whose card numbers stay valid); the gfx11 kernel keeps the rule (Strix decode_32k 1.04 vs loom-fun, run 43631671557)."
+  },
+  {
+   "when": {
+    "devices": [
+     "rdna4"
+    ]
+   },
+   "set": {
+    "decode.attn.kv_once.block_keys": 4
+   },
+   "evidence": "hrx-loom 0.3.0 compiles the gfx12 K/V-once body (head_dim 256, 8 query heads per KV head, 8 keys per block) with 325 scratch loads/stores per key block vs 82 on 0.2.0 (both 256 VGPRs): g_attention_split_rdna4 397 -> 1230 us per dispatch, R9700 decode_32k 120 -> 82 tok/s (uplift run 46666074069, perf run 46666253946). 4 keys per block compile without scratch on both SDKs (offline gfx1201 compile). The gfx11 kernel has no K/V-once body here (arch rule)."
+  }
+ ]
+}

@@ -1,0 +1,7 @@
+{
+ "repo": "ROCm/hrx-loom-library",
+ "commit": "279afe368b82e0d7acfe38c4f47e8e7e5cfb7bc8",
+ "date": "2026-11-21",
+ "package": "model/Qwen/Qwen3.8-Flash-Next",
+ "note": "SDK 0.3.0-qualified Flash-Next package (#127-#129), flattened by refresh.py: source programs only"
+}

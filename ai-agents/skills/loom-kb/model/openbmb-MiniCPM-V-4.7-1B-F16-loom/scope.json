@@ -1,0 +1,153 @@
+{
+ "scope": "model/openbmb-MiniCPM-V-4.7-1B-F16-loom",
+ "match": {
+  "slug": [
+   "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {
+    "devices": [
+     "strix-halo"
+    ]
+   },
+   "set": {
+    "exec.prefill_capacity": 4096
+   },
+   "evidence": "Prefill chunk 4096 (the 1024-row chunk gives the small GEMMs 16-32 workgroups on 40 CUs). F16-native base: 4096 vs 1024 prefill 1k/2k/8k/16k/32k +42/+45/+35/+34/+31 %, decode tie (run 47279417892, p4k); full ports with every rule of this node: 2048 prefill 1k/2k/8k/16k/32k 11699/12092/13301/11321/9249 (run 47290837683), 4096 11471/14117/14902/12950/10149 (run 47289043093). Needs memory.workspace_scratch_x 2 (rule below) to serve the native context: at 1 context admission is refused (503, run 47289043093), at 2 every gate passes (run 47294492402, job ws-4k-x2). 8192 (+4..10 % more from 8k up) is refused at native-context admission even with the estimate x2 (15 GB) and x3 (17 GB) (same run, jobs ws-8k-x2 / ws-8k-x3): not a budget shortfall."
+  },
+  {
+   "when": {},
+   "set": {
+    "memory.workspace_scratch_x": 2
+   },
+   "evidence": "build.py's workspace estimate with 2 x the program scratch at the 4096 chunk: memory_bytes 11 -> 12 GB at native context; context admission 503 at x1 (run 47289043093), every gate PASS at x2 (run 47294492402, ws-4k-x2)."
+  },
+  {
+   "when": {},
+   "set": {
+    "prefill.gemm.f16_native": true,
+    "prefill.gemm.m256_f16o": true
+   },
+   "evidence": "Text-model prefill lane (DevLab Strix Halo 85 W, port A/B, 3 rounds each). F16 GEMM weights staged natively (32-byte loads, 128/256-row tiles): prefill 1k/2k/8k/16k/32k +16.5/+10/+17/+15/+13 % at the 1024 chunk, decode tie (run 47279417892). The q38pf fusions (f16-output swiglu, no-h post norm, residual epilogue, f16 GDN output, q/gate split) +15/+14/+16/+18/+15 % at the 1024 chunk (same run); at the 8192 chunk the f16-output swiglu alone +1.0/+1.5/+2.0 % at 8k/16k/32k (run 47285394813, nof16o B LOSES at 32k). Kernel tests 58/58 and 59/59 (runs 47282714513, 47285394813). Build-wide (the program rewrite is shared; gfx12 runs the twins): measured on Strix Halo only."
+  },
+  {
+   "when": {},
+   "set": {
+    "prefill.gemm.m256_order": "6144:s3,3584:s3,4096:s3,2048:s3,8192:s3"
+   },
+   "evidence": "256-row GEMMs of output widths 6144/3584/4096/2048 in groups of 3 output tiles, each group walking every row tile (the workgroups in flight share weight and activation tiles; with output tiles fastest the wide projections re-streamed every weight tile once per row tile); the 1024/512-wide ones keep output tiles fastest. Validation at the 4096 chunk (run 47304268408, node4 vs base4): prefill 1k/2k/8k/16k/32k +18/+8.9/+2.6/+3.1/+2.0 % (1k and 8k inside their noise), decode/c4 tie; at the 2048 chunk +15/+9.1/+13.1/+8.2/+6.8 % (same run, node2 vs base2). At 4096 vs groups of 3 on every width: tie/tie/+4.5/+2.8/+2.2 % (run 47301679771; every width +16/+11/tie/tie/tie vs launch order, run 47299546852: the 1024-wide shapes lose under it there, down 32.2 -> 28.4 TFLOP/s); groups of 2 on the same widths tie 3, rows fastest LOSES 4-6 % at 8k-32k. Per shape at the 4096 chunk, pf8k (shape_prof, run 47301679771 vs 47295802237): gate+up 29.8 -> 35.9, qkv 24.3 -> 23.7, down 32.2 -> 33.1, k/v 14.7 -> 21.3 TFLOP/s, rest flat; all 256-row GEMMs 26.3 -> 27.9 TFLOP/s at pf8k, 22.5 -> 26.2 at pf2k. The launches of those widths take copies of the kernels byte-identical to the m256_swz 3 kernels but for the name; kernel tests 59/59 with this order (run 47304268408) and with groups of 3 on every width (run 47301679771). Build-wide (the gfx12 twins take the same order): measured on Strix Halo only. The 8192 width (prefill.gemm.cat2's qkv|z launch) takes s3 too (prefill lane round 2 rule below)."
+  },
+  {
+   "when": {
+    "devices": [
+     "rdna3"
+    ]
+   },
+   "set": {
+    "prefill.fuse.post_norm_noh_all": true,
+    "prefill.fuse.resid_epi": true,
+    "prefill.gdn.o16": true,
+    "prefill.fuse.qg_split": true
+   },
+   "evidence": "The gfx11 fusions of the rule above (no-h post norm, residual epilogue, f16 GDN output, q/gate split); measurements there. Keyed on rdna3: measured on Strix Halo only."
+  },
+  {
+   "when": {
+    "devices": [
+     "rdna3"
+    ]
+   },
+   "set": {
+    "hybrid.gdn.chunk11": true,
+    "hybrid.gdn.chunk11_group": true,
+    "hybrid.gdn.chunk11_fuse": true,
+    "hybrid.gdn.chunk11_gate": true,
+    "hybrid.gdn.chunk11_cn": 16,
+    "hybrid.gdn.chunk11_opt": "kbo,xpf",
+    "hybrid.gdn.skip_long": true
+   },
+   "evidence": "Chunked WY GDN prefill in group mode (the fused 16-token-chunk kernel with gated epilogue on 64+-token spans; the decode recurrence unchanged). At the 4096 chunk vs the F16-native base: prefill 2k/8k/16k/32k +12.5/+13.2/+11.8/+9.6 %, decode/c4 tie (run 47282714513, c11g); the plain pf-mode chunk kernel +6.4/+7.3/+8.0/+6.7 % (c11pf, same run). pf8k profile: GDN 0.0124 (recurrence_pf) -> 0.0110 ms/token with the norms and gate folded in. Kernel tests gdn_chunkf_serve, gdn_chunkf_serve_o16 pass. Opt xpf (the next chunk's qkv rows loaded during this chunk) on top: g_gdn_chunk_o16 10.81 -> 9.65 us/token at pf2k (run 47348068041); measured as part of the prefill lane round 2 stack (rule below). CN 32 loses ~6 % to CN 16 at every row with only 16 head workgroups (run 47357166454, s1cn32); scan + acc4 tie xpf (s1x, runs 47352387386 / 47357166454)."
+  },
+  {
+   "when": {
+    "devices": [
+     "rdna3"
+    ]
+   },
+   "set": {
+    "prefill.gemm.m256_f16o_mm": true,
+    "prefill.gdn.ab_wmma": true
+   },
+   "evidence": "Prefill lane round 2 (DevLab Strix Halo 85 W, hrx-loom 0.3.0, one job, 4 ABBA rounds, built base vs built candidates, run 47368997839): this rule + the next one + the xpf GDN option + the 8192:s3 order vs base: prefill 1k/2k/8k/16k/32k 12180/14088/15194/12944/10320 -> 13478/15619/16698/14137/11003 tok/s (+10.7/+10.9/+9.9/+9.2/+6.6 %), decode / decode_32k within noise (-1.3/-2.0 %; the same stack +0.2/+0.2 % in run 47357166454). Steps (same run): f16o_mm + last_layer_rows + xpf +7.9/+7.2/+7.9/+7.1/+5.2; + ab_wmma +8.3/+10.2/+9.4/+8.6/+6.4; + cat2 alone +9.2/+8.1/+7.7/+6.4/+5.1. m256_f16o_mm: the m256_f16o swiglu fusion was not applied in @llm_advance (row scale under `scf.if %mm` with no else): swiglu 12.85 -> 12.18 us/token and no FFN row-scale pass at pf1k (runs 47346139116 / 47348068041). ab_wmma: the F16 alpha/beta as one WMMA GEMM (g_gemm_ab_f16w) instead of two 4-token matvecs (2.2 us/token at 1k). cat2: GDN qkv|z and attention k|v as one 256-row launch each: those GEMMs 17.7 -> 14.6 us/token at pf1k (run 47352387386). Kernel tests 96/96 with every f16 GEMM case incl. gm_f16_st_512_cat2 and gemm_ab_f16w (run 47368997839, KTEST_GEMM_ALL=1). Keyed on rdna3: measured on Strix Halo only."
+  },
+  {
+   "when": {},
+   "set": {
+    "prefill.last_layer_rows": true,
+    "prefill.gemm.cat2": true
+   },
+   "evidence": "Build-wide part of the prefill lane round 2 rule above (these change programs both targets share; the gfx12 twins take the same rewrite): measurements there, on Strix Halo only."
+  },
+  {
+   "when": {},
+   "set": {
+    "decode.head.wave_rows": 8,
+    "decode.head.wave_rows_u": 2
+   },
+   "evidence": "The 0.51 GB untied F16 head (248094 rows) read by 8 waves per 128-row chunk with 2 rows in flight per wave: g_head_mv 2.72 -> 2.21 ms/token (188 -> 230 GB/s, decode profile, run 47282714513); decode 125.2 -> 133.5, decode_2k 121.6 -> 129.3, c4 425 -> 453 tok/s (+6.7/+6.3/+6.6 %, same run, hw8u2); 4 waves ties 8; 2 rows in flight +6 % c4 over 4 (run 47281160349). Kernel tests head_argmax, head_sampled, head_t4 pass (run 47285394813). Build-wide (the head kernel is shared by both targets): measured on Strix Halo only."
+  },
+  {
+   "when": {},
+   "set": {
+    "decode.attn.unroll": 8
+   },
+   "evidence": "Decode split attention with 8 keys per block (head_dim 256, 2 KV heads): decode_32k 98.6 -> 101.9 tok/s (+3.4 %), short decode and c4 tie (run 47285394813, un8); 32 keys per block -7.2 % (un32), 2 softmax chains tie (ilp2). Build-wide (shared decode-attention kernel): measured on Strix Halo only."
+  },
+  {
+   "when": {},
+   "set": {
+    "decode.attn.kv_once.d256_nodraft": true,
+    "decode.attn.kv_once.block_keys": 4,
+    "decode.mv.cat": true,
+    "decode.gdn.fuse": "1",
+    "decode.attn.rope_qg": true,
+    "decode.attn.combine_unroll": 4
+   },
+   "evidence": "Decode lane (DevLab Strix Halo 85 W, port A/B, 5 rounds each). This rule as resolved from the knowledge base (without the combine unroll) vs every switch at its legacy value: decode 125.5 -> 130.2 (+3.7 %, B WINS), decode_2k 124.5 -> 125.7 (+0.9 %), decode_32k 99.0 -> 105.1 (+6.2 %, B WINS), c4 432 -> 439 (+1.5 %); dec profile 7.474 -> 7.313 ms/token busy, dec32k g_attention_split 359 -> 310 us/launch (run 47303967263; kernel tests 66/66). Combine unrolled 4 splits per iteration: g_attention_combine 13.9 -> 6.8 us/launch at dec2k, 16.3 -> 8.6 at dec32k (-0.04 ms/token), decode_2k / decode_32k +0.4 / +0.4 % (tie), kernel tests 66/66 with it (run 47307563537; 8 splits 4.6 us, +0.4 / +0.7 %). K/V-once split body at head_dim 256 without drafting, 4 keys per block: decode_32k +5.2 % (101.8 -> 107.1, run 47296087674, gqa4; 8 keys +3.2 %, gqa); g_attention_split at 32k 359 -> 317 us/launch at 8 keys. Row-concatenated GDN qkv|z|alpha|beta and attention q|k|v matvecs: 108 launches/token fewer, GDN projections 1.685 -> 1.318 + 0.277 ms/token, decode +1.1 % (run 47296087674, cat). GDN decode fusion (q/k norms in the recurrence, one-token history commit in the conv) and the decode-only rope q|gate: 42 launches/token fewer, qk_norm_s + conv_commit + split_qgate 0.080 ms/token -> recurrence/conv/rope +0.037 (runs 47297231466 catgf, 47300273880 all). Everything together vs base: decode +0.9 %, decode_2k +1.7 %, decode_32k +5.8 % (B WINS), c4 tie (run 47300273880, allnopf); dec profile busy 7.474 -> 7.371 ms/token (all). Next-block KV offset prefetch (decode.attn.kv_prefetch) not set: +2.3 % alone and with the 8-key body, but -3.7 % against the 4-key body (all vs allnopf, run 47300273880); a 128-split cap loses (-1.5 %, s128). Kernel tests 64/64, 65/65, 66/66. Build-wide (the matvec, split-attention, rope and GDN decode kernels are shared by both targets; the 4-key head_dim-256 body does not spill on gfx12): measured on Strix Halo only."
+  },
+  {
+   "when": {},
+   "set": {
+    "decode.head.screen": true,
+    "draft.propose.head_rows": 98304
+   },
+   "evidence": "Decode lane r2 on hrx-loom 0.3.0 (DevLab Strix Halo 85 W, run 47356065561, job mcv47dec-r4; 4 decode sessions ABBA, 3 c4 sessions; every package reports proposal counts). Exact Q8_0-screened F16 head + DSpark proposals over head rows [0, 98304) plus the added tokens vs base (origin/main + the 0.3.0 pin) / the card carried to 0.3.0: decode 207.2 vs 171.1 / 172.4 (+21 % / +20 %), decode_2k 216.5 vs 185.6 / 191.4 (+17 % / +13 %), c4 510.2 vs 448.4 / 466.3 (+14 % / +9 %), decode_32k 121.3 vs 109.4 (card, 1 sample); acceptance unchanged (decode 0.402 = base). Screened head alone: decode 184.5, c4 510.9. 65536 rows tie (207.0, acceptance 0.396)."
+  },
+  {
+   "when": {},
+   "set": {
+    "vision.fuse": true,
+    "vision.gemm.m128": true
+   },
+   "evidence": "Image input lane round 2, hrx-loom 0.3.0 (DevLab Strix Halo 85 W, image TTFT median of 7, one job, run 47354689938): origin/main + the 0.3.0 pin rebuilt (base) vs this rule: shapes / chart / photo 142.7 / 140.5 / 232.8 -> 122.7 / 120.7 / 189.9 ms (-14 / -14 / -18 %); encoder device time per request 100.5 / 91.7 / 170.7 -> 79.5 / 70.4 / 122.1 ms (profiles, same run). Fused encoder: LayerNorm into the row-scaled operand, bias/GELU/residual in the GEMM epilogue, FFN zero-padded 4304 -> 4352, 8-wide row scales (467 -> 205 encoder launches); the T-row GEMMs on 128 x 128 tiles. Encoder kernel cases 108/108 and the whole encoder vs ref_vit at 480x640 pass (vtest, same run). On 0.2.0 (directional, run 47350629543): 148.5 / 139.0 / 226.4 -> 122.9 / 116.2 / 177.4; fused on 64 x 64 tiles only 135.8 / 125.0 / 199.1. Build-wide (gfx12 runs the twins): measured on Strix Halo only."
+  },
+  {
+   "when": {},
+   "set": {
+    "vision.bf16": true,
+    "vision.bf16.bm": "256,256,128,128"
+   },
+   "evidence": "Image input lane round 3, hrx-loom 0.3.0 (DevLab Strix Halo 85 W, image TTFT median of 7, one job, run 47374161035): shapes / chart / photo origin/main + the 0.3.0 pin 151.0 / 139.5 / 227.7, the round-2 rule (vision.fuse + vision.gemm.m128) 122.0 / 118.3 / 185.2, with this rule 100.4 / 99.7 / 148.7 ms (-18 / -16 / -20 % vs round 2). Encoder device time per request (profiles, same run, default tiles) 78.4 / 70.4 / 121.1 -> 59.3 / 54.1 / 88.2 ms (floors 35.0 / 31.8 / 53.9). BF16 activations into BF16 WMMA (the projector's weights are BF16): no row-scale pass, one q|k|v GEMM into f16 with q scaled, tile flash attention 6.3 ms per request vs ~8 (17.7 TFLOP/s), the T-row GEMMs 30-33 TFLOP/s on 256-row tiles, the merger's downsample MLP on the same GEMM (6.9 -> 4.6 ms). Tiles 256,256,128,128 vs the default 256,128,128,64: 100.4 / 99.7 / 148.7 vs 101.5 / 101.2 / 151.4; attention 128 x 32 on the T1 rows ties (100.5 / 98.4 / 149.3); 128-row T tiles with 64 x 64 attention lose (104.4 / 103.1 / 158.3, run 47371712128). Kernel cases 121/121 and the whole encoder vs ref_vit at 480x640 pass with each configuration (vtest, run 47374161035). As the model node resolves it (run 47379188718, same job as base / round 2): 143.2 / 137.5 / 227.9 (base), 121.4 / 117.7 / 184.4 (round 2) -> 99.7 / 98.0 / 148.1 ms, encoder 56.5 / 50.3 / 83.9 ms per request; the final port on hrx-loom 0.3.0 passes the vision gate 6/6 and 122 vision kernel tests (run 47379245947). Build-wide: the new kernels carry generated gfx12 twins (K_rdna4); on the R9700 (run 47379188718, job mcv47-vision-r3-r9700) the kernel cases 121/121 and the whole encoder vs ref_vit pass, image TTFT 42 / 40 / 68 -> 34 / 33 / 55 ms (median of 5)."
+  },
+  {
+   "when": {},
+   "set": {
+    "draft.tune.pin": "dflash:2:3500"
+   },
+   "evidence": "DSpark DFlash depth 2 with the 3500-token context gate (the card's config, owner decision in round 2). ABBA on hrx-loom 0.3.0: depth 3 decode +1.9 % but decode_2k -4 % vs depth 2 (run 47356065561, hsd3); round 1 depth 3 decode_2k -3 %, depth 4 -10/-12 %; drafted vs drafter-less c4 tie, 508.7 vs 509.65 (run 47369416921, 4 sessions); the context gate keeps decode_32k at 121.3 (run 47356065561) against 67.2 ungated. The tuner's single-sample streams4 row spread 498-526 tok/s over identical programs against its 0.98 band: it shipped no drafter in port 47365205274 (512.8 vs 526.2) and depth 3 without the gate in port 47371043922 (decode_32k 67.2). Tuning only; programs unchanged."
+  }
+ ]
+}

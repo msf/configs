@@ -1,0 +1,9 @@
+{
+ "_comment": "The hrx-loom SDK these skills target (install_loom.sh default, the starter's pin, the fleet SDK A/B target). Read it with sdk_pin.py current; never restate the version. Pins recorded in packages and cards are data and do not follow this file.",
+ "sdk": {
+  "hrx_loom": "0.3.0",
+  "source": "pypi",
+  "wheel_sha256": "6252bb0df262351175bdb2c4aaca22ffa63d80d791659aa4d2fa5c92a0af426f",
+  "hrx_system_sha": "e2c41a720363911c04606ce0f4417e2d55630352"
+ }
+}

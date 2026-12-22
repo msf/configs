@@ -1,0 +1,187 @@
+// Fixed checkpoint hash geometry. EOS here is the PLE padding boundary, not
+// the chat terminal token. Run-dependent token, span, and page capacities are
+// supplied by the cold model program.
+
+config.def @flash_next.ple.eos = 248044 : i32
+
+config.def @flash_next.ple.multiplier_0 = 23703573157769 : i64
+
+config.def @flash_next.ple.multiplier_1 = 20109073645365 : i64
+
+config.def @flash_next.ple.multiplier_2 = 8052911324071 : i64
+
+config.def @flash_next.ple.prime_0 = 20000003 : i64
+
+config.def @flash_next.ple.offset_0 = 0 : i32
+
+config.def @flash_next.ple.prime_1 = 20000023 : i64
+
+config.def @flash_next.ple.offset_1 = 20000003 : i32
+
+config.def @flash_next.ple.prime_2 = 20000033 : i64
+
+config.def @flash_next.ple.offset_2 = 40000026 : i32
+
+config.def @flash_next.ple.prime_3 = 20000047 : i64
+
+config.def @flash_next.ple.offset_3 = 60000059 : i32
+
+config.def @flash_next.ple.prime_4 = 20000059 : i64
+
+config.def @flash_next.ple.offset_4 = 80000106 : i32
+
+config.def @flash_next.ple.prime_5 = 20000063 : i64
+
+config.def @flash_next.ple.offset_5 = 100000165 : i32
+
+config.def @flash_next.ple.prime_6 = 20000069 : i64
+
+config.def @flash_next.ple.offset_6 = 120000228 : i32
+
+config.def @flash_next.ple.prime_7 = 20000077 : i64
+
+config.def @flash_next.ple.offset_7 = 140000297 : i32
+
+config.def @flash_next.ple.prime_8 = 20000081 : i64
+
+config.def @flash_next.ple.offset_8 = 160000374 : i32
+
+config.def @flash_next.ple.prime_9 = 20000093 : i64
+
+config.def @flash_next.ple.offset_9 = 180000455 : i32
+
+config.def @flash_next.ple.prime_10 = 20000107 : i64
+
+config.def @flash_next.ple.offset_10 = 200000548 : i32
+
+config.def @flash_next.ple.prime_11 = 20000147 : i64
+
+config.def @flash_next.ple.offset_11 = 220000655 : i32
+
+config.def @flash_next.ple.prime_12 = 20000153 : i64
+
+config.def @flash_next.ple.offset_12 = 240000802 : i32
+
+config.def @flash_next.ple.prime_13 = 20000159 : i64
+
+config.def @flash_next.ple.offset_13 = 260000955 : i32
+
+config.def @flash_next.ple.prime_14 = 20000161 : i64
+
+config.def @flash_next.ple.offset_14 = 280001114 : i32
+
+config.def @flash_next.ple.prime_15 = 20000171 : i64
+
+config.def @flash_next.ple.offset_15 = 300001275 : i32
+
+// Upper bound on queries scored per tile. The attention output shares storage
+// with scores, so its size and the context length determine the default tile.
+config.def @qsa.query_tile = 32768 : index
+
+// Prefill HC down GEMM (rows above 2048): 0 contracts all of K per 64x320
+// workgroup, bit-identical to the 64x64 tiling; 1 splits K into four fixed
+// slices with an ordered second-stage sum (deterministic per row, different bits).
+config.def @flash_next.hc_down_schedule = 0 : index
+
+// Decode HC mixers (packets of at most four rows); every design is bit-identical
+// to the per-block base kernels. hc_decode_down: 0 is the base down/inject,
+// N > 0 reads each lane's ten down blocks N blocks ahead of their ordered sum.
+// hc_decode_up: 0 is the base up/mix, 2 or 4 mixes that many features per wave
+// in single-token packets. hc_decode_combine: 0 is one wave per stream, 1 ten.
+// hc_prefetch_bytes: head of the down weight read concurrently with the
+// combine/normalize launch so the down GEMV finds it in the cache (0 is off).
+config.def @flash_next.hc_decode_down = 3 : %value: index where [range(%value, 0, 10)]
+
+config.def @flash_next.hc_decode_up = 2 : %value: index where [range(%value, 0, 4), multiple_of(%value, 2)]
+
+config.def @flash_next.hc_decode_combine = 1 : %value: index where [range(%value, 0, 1)]
+
+config.def @flash_next.hc_prefetch_bytes = 1048576 : %value: index where [range(%value, 0, 3481600), multiple_of(%value, 65536)]
+
+// Decode latency hiding (packets of at most four rows); both are bit-identical.
+// decode_prefetch: 1 launches 64 KiB MALL warm-up workgroups (flash_next_prefetch)
+// beside latency-bound decode launches for the head of the weight read next:
+// GDN alpha/beta -> QKV, convolve and gate -> ssm_out, QSA append -> indexer
+// query, query prepare -> attn_q, query prepare/score/select/attention ->
+// attn_output (sizes in @flash_next_decode_prefetch_chunks); 0 is off.
+// ffn_shared_overlap: 1 runs the shared expert's gate/up beside the router
+// projection and its down beside the top-10 selection (same kernels, same
+// operands, independent outputs); 0 runs both after the routed experts.
+config.def @flash_next.decode_prefetch = 0 : %value: index where [range(%value, 0, 1)]
+
+config.def @flash_next.ffn_shared_overlap = 1 : %value: index where [range(%value, 0, 1)]
+
+// route_prefetch: 64 KiB chunks of each selected expert's gate and up matrix
+// read beside route_top10 in one-token packets by workgroups that repeat the
+// selection (expert_route_prefetch); 0 is off.
+config.def @flash_next.route_prefetch = 0 : %value: index where [range(%value, 0, 4)]
+
+// Prefill (matrix-route, above 64 rows) HC mixers: 1 publishes the residual and
+// one F32 inverse RMS per token and stream, and the down/up GEMMs rebuild the
+// normalized BF16 operands from them (bit-identical, 20 KB less traffic per row
+// and mixer); 0 materializes the normalized rows as before.
+config.def @flash_next.hc_prefill_scaled = 1 : index
+
+// hc_matrix_up raster: 0 channel-group-major (each token tile's 40 weight
+// groups dispatch together, weights re-streamed per token tile), 1
+// token-tile-major (each weight panel's token tiles dispatch together). Same bits.
+config.def @flash_next.hc_up_raster = 0 : index
+
+// Largest prefill packet on the int8 (W8A8) HC down route, which starts above
+// 1024 rows. 2048 keeps larger packets on the F16 full-K route; 32768 sends
+// every packet above 1024 rows to int8 (different bits for those packets).
+config.def @flash_next.hc_int8_rows_max = 2048 : index
+
+// Routed-expert prefill design for 128-row records (kernel/expert_matrix.loom):
+// 0 BF16 hidden rows with LDS-staged down weights, 1 lane-resident F16 pair with
+// replicated operand halves, 2 the same with the gfx1151 single-reading-lane exchange.
+config.def @flash_next.expert_prefill = 2 : %value: index where [range(%value, 0, 2)]
+
+// GDN decode (kernel/gdn_decode.loom): packets of at most this many rows run the
+// convolution, alpha/beta projection, recurrence and gated norm of a layer as one
+// launch, bit-identical to the four-kernel chain it replaces. 0 keeps the chain.
+config.def @flash_next.gdn_decode_rows = 4 : %value: index where [range(%value, 0, 31)]
+
+// Zero removes speculative publication and capture from ordinary target stages.
+config.def @flash_next.verification_width = 0 : index
+
+// A short suffix is selected only for a submission smaller than one matrix tile.
+// Recordings set it per stage: 0 any row count, 1 packets of 1..15 rows, 2 one row.
+config.def @flash_next.dot_packet = 0 : index
+
+// Direct (non-speculative) text: 1 also records a one-row target suffix and
+// layer-zero prefix (dot_packet 2) and runs them for one-token packets, so AR
+// decode drops the multi-row routes' zero-workgroup launches. 0 keeps the
+// 1..15-row recording for every short packet.
+config.def @flash_next.single_row_stage = 1 : %value: index where [range(%value, 0, 1)]
+
+// One-row recordings only, opt-in: 1 runs the shared expert's gate/up and down
+// as an eleventh slot of the routed-expert launches (same per-row arithmetic,
+// two launches fewer per layer); 0 keeps the separate shared-expert launches,
+// which an overlap of the shared expert with routing can then hide.
+config.def @flash_next.single_row_shared_slot = 0 : %value: index where [range(%value, 0, 1)]
+
+// Text-only composition supplies ordinary token records to shared sequence helpers.
+config.def @runner.qwen38.mixed_inputs = 0 : %value: index where [range(%value, 0, 1)]
+
+// Default image geometry; request cohorts specialize these dimensions.
+config.def @qwen38.vision.image_height = 256 : %value: index where [range(%value, 32, 6400), multiple_of(%value, 32)]
+
+config.def @qwen38.vision.image_width = 256 : %value: index where [range(%value, 32, 6400), multiple_of(%value, 32)]
+
+config.def @qwen38.vision.group_count = 1 : %value: index where [range(%value, 1, 16384)]
+
+config.def @qwen38.vision.plane_count = 1 : %value: index where [range(%value, 1, 2)]
+
+// Request admission bounds the combined patch extent before specialization.
+func.def public pure inline @qwen38_vision_rows() -> (index) {
+  %height = config.get @qwen38.vision.image_height : index
+  %width = config.get @qwen38.vision.image_width : index
+  %groups = config.get @qwen38.vision.group_count : index
+  %area = index.mul %height, %width : index
+  %patch_area = index.constant 256 : index
+  %pair_rows = index.div %area, %patch_area : index
+  %total = index.mul %groups, %pair_rows : index
+  %rows = index.assume %total [range(%total, 4, 65536), multiple_of(%total, 4)] : index
+  func.return %rows : index
+}

@@ -1,0 +1,53 @@
+{
+ "evidence": "loom-card-evidence/2",
+ "gates": [
+  {
+   "detail": null,
+   "level": "full",
+   "name": "needle_full",
+   "programs_sha256": null,
+   "source": {
+    "device": null,
+    "hrx_loom": {
+     "artifact_id": null,
+     "basis": "job log: install_loom.sh installed hrx-loom 0.1.0 from PyPI",
+     "branch": "v0.1.0",
+     "hrx_loom": "0.1.0",
+     "hrx_system_sha": "d01d1c18b154189fd073777329052d23f6071f14",
+     "recovered": true,
+     "source": "pypi",
+     "wheel_sha256": "4d3897b83cc0857723593487a4372a31d203944a1637e5e3143cad1d0583b98b"
+    },
+    "kind": "devlab",
+    "run": "1000",
+    "url": "https://github.com/loom-fun/loom-skills/actions/runs/1000/job/2000"
+   },
+   "status": "pass",
+   "time": "2026-11-06T19:00:00"
+  },
+  {
+   "detail": null,
+   "level": "dev",
+   "name": "agent",
+   "programs_sha256": null,
+   "source": {
+    "device": null,
+    "hrx_loom": {
+     "artifact_id": null,
+     "basis": "job log: install_loom.sh installed hrx-loom 0.1.0 from PyPI",
+     "branch": "v0.1.0",
+     "hrx_loom": "0.1.0",
+     "hrx_system_sha": "d01d1c18b154189fd073777329052d23f6071f14",
+     "recovered": true,
+     "source": "pypi",
+     "wheel_sha256": "4d3897b83cc0857723593487a4372a31d203944a1637e5e3143cad1d0583b98b"
+    },
+    "kind": "devlab",
+    "run": "1000",
+    "url": "https://github.com/loom-fun/loom-skills/actions/runs/1000/job/2001"
+   },
+   "status": "fail",
+   "time": "2026-11-06T06:00:00"
+  }
+ ]
+}

@@ -1,0 +1,35 @@
+{
+ "scope": "facet/drafted",
+ "match": {
+  "has": [
+   "draft"
+  ]
+ },
+ "owner": "kb",
+ "choices": [
+  {
+   "when": {
+    "model_id": [
+     "openbmb/MiniCPM-V-4.7-1B"
+    ]
+   },
+   "set": {
+    "draft.warm.ctx_skip": true,
+    "decode.act_q8.per_program": true
+   },
+   "evidence": "DevLab devlab-perf 47297803329 (PR #1976, ABBA, 4 sessions per row, c4 6 runs): DSpark depth 2 + ctx_max 3500 with both choices vs legacy drafting vs no drafting: decode 159.5 / 154.5 / 126.5, decode_2k 170.6 / 165.6 / 123.0, decode_32k 102.2 / 97.2 / 100.0, c4 433.9 / 414.7 / 440.0 tok/s; spec gate and full gates pass (also at ctx_max 64). Profile 47295603963: the drafted trunk ran ~96 dead g_quant_q8 launches per token (per_program removes them); warm skip alone: 8k-32k prefill +1 %, decode unchanged (47291446912)."
+  },
+  {
+   "when": {
+    "slug": [
+     "openbmb-MiniCPM-V-4.7-1B-F16-loom"
+    ]
+   },
+   "set": {
+    "draft.warm.ctx_skip": true,
+    "decode.act_q8.per_program": true
+   },
+   "evidence": "The rule above for a port build (its config carries the package slug, not the checkpoint id); measurements there."
+  }
+ ]
+}
