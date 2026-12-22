@@ -125,7 +125,7 @@ repo    .pi/agent/extensions/disable-spinner.ts  ai-agents/tools/extensions/disa
 mirror  .claude/statusline.sh
 pskill  my-daily-wrap
 skill   jvm-heapdump
-repo    .pi/agent/extensions/fast  ai-agents/tools/extensions/fast
+repo    .pi/agent/extensions/fast  ai-agents/tools/extensions/fast @!liskov
 skill   linux-vm @liskov
 pskill  rail-pr
 pmirror bin/rail-pr
@@ -136,4 +136,5 @@ pmirror .config/systemd/user/wiki-sync.service @fw13
 pmirror .config/systemd/user/wiki-sync.timer @fw13
 pmirror .local/lib/wiki-sync/wiki_sync.py @fw13
 pmirror .local/lib/wiki-sync/config.json @fw13
+skill   inline-schematics
 pskill  tracks-tasks

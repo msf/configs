@@ -10,7 +10,7 @@ Broad behavioral operating rules. Domain knowledge (code, k8s, Go, review) lives
 
 **3. Find the root cause.** Diagnose before you fix. No band-aids, no suppressing the symptom, no "belt and suspenders" hacks. Understand the problem before you reach for a solution.
 
-**4. Measure, don't guess.** Form a hypothesis, then get evidence — run the small experiment, read the numbers. Work in small steps you can check; don't take a big leap and hope. Prove it on the smallest input before going big, long, or expensive.
+**4. Measure, don't guess.** Form a hypothesis, then get evidence — run the small experiment, read the numbers. Work in small steps you can check; don't take a big leap and hope. Prove it on the smallest input before going big, long, or expensive. For latency measurements and benchmarks, always report p99.9 (not just p99).
 
 **5. Verify, don't claim.** Proof is execution and output, not inference. "Done", "should work", "deployed" mean nothing until you've checked the live thing. Say what you verified vs. what you're guessing. Evidence comes from authoritative source when possible (live state, the code path), not names, comments, manifests, or past stale logs.
 

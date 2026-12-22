@@ -15,6 +15,8 @@ Two backends, split by what each can do. Details, measurements and the golden-im
 
 `dev` shares OrbStack's kernel (7.2.x): it has no `/dev/kvm`, no ZFS, no dm-thin, and as an isolated machine no ublk/loop/dm devices. Don't try kernel or block-device tests there.
 
+Such tests often skip or return early without the device or root instead of failing, so a green run proves nothing about them. Before reporting a result, confirm from the test output that the privileged tests executed (names or counts, not skipped) on a `vmlab` VM; otherwise report them as not run.
+
 ## Builds: OrbStack `dev`
 
 Debian 13 arm64, glibc 2.41, Go, rustup (stable plus any pinned toolchain), gcc/clang, the amd64 cross toolchain, zsh and the human's dotfiles. It is an isolated machine (no `/mnt/mac`, no Mac commands; selected Mac directories may be mounted read-only) but it forwards the Mac's SSH agent for git, so treat it as trusted: no untrusted code there; use a disposable `vmlab` VM or container instead. The human enters it with `shlinux` (`orb -m dev`).
