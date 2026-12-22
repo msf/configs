@@ -115,15 +115,16 @@ path=(
   $path
 )
 
-# fw13: TPM-sealed key served by the ssh-tpm-agent systemd user socket.
-# Other hosts (e.g. macOS) keep keychain + passphrase-protected ed25519.
-if [[ -S $XDG_RUNTIME_DIR/ssh-tpm-agent.sock ]]; then
+# SSH agent, from systemd user units (no key files, no passphrase prompt):
+# fw13: ssh-tpm-agent serves the TPM key and, through -A, yubikey-agent's keys.
+# Other Linux: yubikey-agent alone. macOS picks agents per host in ~/.ssh/config.
+# Over ssh, keep the forwarded agent.
+if [[ -n $SSH_CONNECTION && -S $SSH_AUTH_SOCK ]]; then
+  :
+elif [[ -S $XDG_RUNTIME_DIR/ssh-tpm-agent.sock ]]; then
   export SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/ssh-tpm-agent.sock
-elif (( $+commands[keychain] )); then
-  keychain -q $HOME/.ssh/id_ed25519
-  keychain_file=$HOME/.keychain/${HOST}-sh
-  [[ -r $keychain_file ]] && source $keychain_file
-  unset keychain_file
+elif [[ -S $XDG_RUNTIME_DIR/yubikey-agent/yubikey-agent.sock ]]; then
+  export SSH_AUTH_SOCK=$XDG_RUNTIME_DIR/yubikey-agent/yubikey-agent.sock
 fi
 
 if (( $+commands[kubectl] )); then
