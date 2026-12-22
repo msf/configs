@@ -96,7 +96,6 @@
        hdparm
        htop
        iotop
-       keychain
        lm_sensors
        lshw
        lsof

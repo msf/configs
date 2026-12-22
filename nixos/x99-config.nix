@@ -66,7 +66,6 @@
        hdparm
        htop
        iotop
-       keychain
        kitty
        lm_sensors
        lshw

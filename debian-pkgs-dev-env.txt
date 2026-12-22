@@ -14,7 +14,6 @@ fzf
 git-lfs
 htop
 iotop
-keychain
 less
 linux-tools-common
 lm-sensors
